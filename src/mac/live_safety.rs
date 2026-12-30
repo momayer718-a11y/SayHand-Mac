@@ -3,6 +3,81 @@
 use super::*;
 
 impl Agent {
+    /// One actionable revision can replace an obsolete visual request without
+    /// waiting for the latter's first tool call. Never invent a decision from
+    /// audio level, silence, a partial transcript, or an earlier task. Give
+    /// neighboring deltas a chance to coalesce, and bound work on long speech.
+    pub(super) fn advance_live_request(&mut self, now: Instant) {
+        let Some(revision) = self.feedback.pending else {
+            return;
+        };
+        let t = &self.task;
+        if !self.dirty
+            || self.always().is_none()
+            || !self.session.as_ref().is_some_and(|s| s.up)
+            || revision != (t.id, t.heard.len())
+            || t.judged != revision.1
+            || t.addressed < self.cfg.live.gate
+            || !t.engaged
+            || t.finished.is_some()
+            || self.stopped
+            || self.confirm.is_some()
+            || self.paused.is_some()
+            || self.acting.is_some()
+            || self.marking.is_some()
+            || self.switching.is_some()
+            || self.picture().is_none()
+            || self.held.is_some()
+            || self.one_lane()
+            || now.saturating_duration_since(t.last_heard) < Duration::from_millis(180)
+            || self
+                .feedback
+                .advanced
+                .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(950))
+            || incomplete_replacement(&t.heard)
+            || phrases::is_stop(&t.utterance)
+            || phrases::is_finished(&t.utterance)
+        {
+            return;
+        }
+        // If a previous answer is already controlling the mouse, drawing,
+        // holding keys, or has acted, its ordinary completion owns the next step.
+        if !t.holding().is_empty() {
+            return;
+        }
+        let mut count = 0;
+        let mut retiring = Vec::new();
+        for (&id, f) in self.flights.iter().filter(|(_, f)| !f.quick) {
+            if f.won
+                || f.used
+                || f.looks()
+                || f.ahead.is_some()
+                || f.known.task != t.id
+                || !f.current_at(self.generation.load(Ordering::SeqCst))
+                || !self.superseded(f.known.heard, f.known.asked)
+                || now.saturating_duration_since(f.t0) < Duration::from_millis(520)
+            {
+                return;
+            }
+            if f.abort.is_none() {
+                retiring.push(id);
+            }
+            count += 1;
+        }
+        // At most two displaced requests can still be running on the wire
+        // (a slow original plus its backup). Preserve the usual budget holds.
+        if count == 0 || self.feedback.retiring.len() + retiring.len() > 2 {
+            return;
+        }
+        self.feedback.retiring.extend(retiring);
+        self.log.ev("live_advance", json!({
+            "retired": count, "quiet_ms": now.saturating_duration_since(t.last_heard).as_millis()
+        }));
+        self.feedback.advanced = Some(now);
+        self.drop_flights(|f| !f.quick);
+        self.ask("new words");
+    }
+
     /// An action can race the next transcript delta even when no explicit
     /// correction phrase was spoken. Only the overtaken response is retired.
     /// Keep current responses, display-only work, releases and usage events.

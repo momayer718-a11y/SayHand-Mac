@@ -68,6 +68,11 @@ pub struct Face {
     /// True only once the live service actually receives the screen stream.
     #[cfg(target_os="macos")]
     pub sharing: bool,
+    /// The work line of the native Live HUD, independent of microphone activity.
+    #[cfg(target_os = "macos")]
+    pub stage: &'static str,
+    #[cfg(target_os = "macos")]
+    pub display_number: usize,
     /// There is nobody who could write down what is said.
     pub typed_only: bool,
     /// The user has taken mouse and keyboard, and the work rests.

@@ -544,7 +544,12 @@ impl Agent {
 
     /// The newest picture, unless it is from before the session was opened.
     pub(super) fn picture(&self) -> Option<Arc<Frame>> {
-        self.store.latest().filter(|f| self.fresh.is_none_or(|t| f.at >= t))
+        self.store.latest().filter(|f| {
+            // From switch_display until ScreenCaptureKit produces the first
+            // frame, the old screen can still be present in the store.
+            self.fresh.is_none_or(|t| f.at >= t)
+                && (!cfg!(target_os = "macos") || self.always().is_none() || self.switching.is_none_or(|i| i == f.display))
+        })
     }
 
     /// A whole sentence, meant for us. `since`: when the user began it. `passed`: how much of it the task knows already.

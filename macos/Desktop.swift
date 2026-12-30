@@ -156,6 +156,7 @@ final class Desktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item(hud.hidden ? tr("显示悬浮球", "Show bubble") : tr("隐藏悬浮球", "Hide bubble"), hud.hidden ? "show" : "hide")
         menu.addItem(.separator())
         item(tr("设置与账号…", "Settings & accounts…"), "settings", ",")
+        item(hud.hideLiveText ? tr("显示语音字幕", "Show live captions") : tr("隐藏语音字幕", "Hide live captions"), "captions")
         item(tr("还原悬浮球位置", "Reset bubble position"), "resetPosition")
         item(tr("离线演示…", "Offline practice…"), "practice")
         item(tr("控制与费用…", "Control & costs…"), "controls")
@@ -170,6 +171,7 @@ final class Desktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func choose(_ i: NSMenuItem) {
         guard let name = i.representedObject as? String else { return }
         switch name {
+        case "captions": hud.toggleLiveText()
         case "resetPosition": hud.resetPosition()
         case "practice": showPractice()
         case "type": hud.typeNow()
@@ -273,7 +275,17 @@ final class Desktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
             status?.button?.toolTip =
                 obj["sharing"] as? Bool == true ? tr("SayHand · 持续传屏中", "SayHand · Streaming screen") : "SayHand"
             hud.update()
+        case "voiceMeter":
+            if hud.receivesVoice, let db = data as? Int { hud.liveStrip.meter(db) }
+        case "voiceWords":
+            if hud.receivesVoice { hud.liveStrip.words(text) }
+        case "voiceReceipt":
+            if hud.receivesVoice { hud.liveStrip.acknowledge(text) }
+        case "voiceClear": hud.liveStrip.clearWords()
         case "bar":
+            // The GUI receives this bar atomically with Face. A separate
+            // overlay event must not roll it back or trigger a second layout.
+            if hud.gui { return }
             hud.bar = obj
             hud.update()
         case "hidden":
@@ -289,6 +301,7 @@ final class Desktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "pointerConfig":
             pointer.size = min(72, max(12, CGFloat(obj["size"] as? Double ?? 20)))
             pointer.rest = obj["rest"] as? Double ?? 4
+        case "pointerTarget": hud.makeRoom(for: data as? [Int] ?? [])
         case "pointer": pointer.set(data as? [Int] ?? [])
         case "click": pointer.click()
         case "stay": pointer.stay = true

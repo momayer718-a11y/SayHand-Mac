@@ -44,6 +44,12 @@ mod live_decisions;
 #[cfg(target_os = "macos")]
 #[path = "mac/live_safety.rs"]
 mod live_safety;
+#[cfg(target_os = "macos")]
+#[path = "mac/live_feedback.rs"]
+mod live_feedback;
+#[cfg(target_os = "macos")]
+#[path = "mac/live_view.rs"]
+mod live_view;
 #[path = "overtaken.rs"]
 mod overtaken;
 
@@ -811,6 +817,8 @@ pub struct Agent {
     pub opts: Opts,
     hearing: Hearing,
     live_decisions: live_decisions::Order,
+    #[cfg(target_os = "macos")]
+    feedback: live_feedback::Feedback,
     /// Presses of the key to talk with whose words have not been passed on yet.
     talks: VecDeque<Talk>,
     /// The last recording that could not be written down.
@@ -977,6 +985,8 @@ impl Agent {
             task: Task::new(1, matches!(hearing, Hearing::Held(_))),
             hearing,
             live_decisions: Default::default(),
+            #[cfg(target_os = "macos")]
+            feedback: Default::default(),
             talks: VecDeque::new(),
             unwritten: None,
             typing: String::new(),
@@ -1249,6 +1259,10 @@ impl Agent {
             mic: if live { up } else { self.recording() },
             #[cfg(target_os="macos")]
             sharing: s.is_some_and(|s|s.up && s.sees),
+            #[cfg(target_os = "macos")]
+            stage: if live && up { self.live_stage() } else { "idle" },
+            #[cfg(target_os = "macos")]
+            display_number: if self.view.displays().len() > 1 { self.display + 1 } else { 0 },
             typed_only: matches!(self.hearing, Hearing::Held(None)),
             paused: self.paused.is_some(),
             question: self.confirm.as_ref().map(|c| c.what.clone()),
@@ -1286,6 +1300,12 @@ impl Agent {
 
     fn open_session(&mut self) {
         self.live_decisions = Default::default();
+        #[cfg(target_os = "macos")]
+        {
+            self.feedback.reset_words();
+            self.feedback.advanced = None;
+            self.feedback.retiring.clear();
+        }
         if self.ledger.exhausted() {
             say!("已达到费用上限（[budget]）");
             self.trouble(Trouble::Budget);
@@ -1400,6 +1420,8 @@ impl Agent {
             }
             AudioEv::Level(l) => {
                 self.monitor.level(l);
+                #[cfg(target_os = "macos")]
+                self.live_meter(l);
                 let s = &mut self.mic_stats;
                 (s.0, s.2) = (s.0 + 1, s.2.max(l));
             }
@@ -1437,7 +1459,11 @@ impl Agent {
         let digits = if run < 0.1 { 4 } else { 2 };
         #[cfg(target_os="macos")]
         if ui::has_front() {
-            crate::mac::notify("cost",json!(format!("{}  ${run:.digits$}  ·  {} ${today:.2}",self.cfg.provider.label(),ui::t("今日","Today"))));
+            let cost = format!("{}  ${run:.digits$}  ·  {} ${today:.2}", self.cfg.provider.label(), ui::t("今日", "Today"));
+            if self.feedback.cost != cost {
+                crate::mac::notify("cost", json!(cost));
+                self.feedback.cost = cost;
+            }
         }
         ui::live(format!("{}  ${run:.digits$} / 今日 ${today:.2}  {state}", self.cfg.provider.label()));
         if let Some(c) = self.monitor.caption(now) {
@@ -1630,6 +1656,8 @@ impl Agent {
         }
         self.log.ev("heard", json!({"text": self.log.private(text), "end_ms": end_ms}));
         #[cfg(target_os = "macos")]
+        self.live_words();
+        #[cfg(target_os = "macos")]
         if self.new_live_target(text.len(), by_task) {
             return;
         }
@@ -1660,6 +1688,10 @@ impl Agent {
         let gate = self.cfg.live.gate;
         (self.task.addressed, self.task.judged) = (addressed, self.task.heard.len());
         self.monitor.for_us = Some(addressed >= gate || self.open());
+        #[cfg(target_os = "macos")]
+        if addressed < gate && !self.open() {
+            self.live_receipt("background");
+        }
         if addressed < gate {
             return; // while a task is going on, the model hears of it all the same: see `ask_meanwhile`
         }
@@ -1691,6 +1723,16 @@ impl Agent {
         }
         // that may have been asked already, while nobody knew yet whether it was wanted
         if !self.go_ahead(len) {
+            #[cfg(target_os = "macos")]
+            if self.always().is_some() {
+                self.feedback.pending = Some((self.task.id, len));
+                self.live_receipt("accepted");
+                if self.acting.as_ref().is_some_and(|a| {
+                    a.running.is_some() && self.superseded(a.speech.0, a.speech.1)
+                }) && self.task.holding().is_empty() {
+                    self.next.new_speech(true);
+                }
+            }
             self.ask("speech");
         }
     }
@@ -1877,9 +1919,20 @@ impl Agent {
             return;
         }
         let Some(frame) = self.picture() else {
-            return if self.whole() || self.open_mic() { self.put_off(why) } else { say!("尚无画面") };
+            #[cfg(target_os = "macos")]
+            if self.always().is_some() {
+                self.feedback.deferred = Some((self.task.id, self.task.heard.len(), self.generation.load(Ordering::SeqCst)));
+                return self.put_off(why);
+            }
+            return if self.whole() || self.open_mic() {
+                self.put_off(why)
+            } else {
+                say!("尚无画面")
+            };
         };
         self.put_off = None;
+        #[cfg(target_os = "macos")]
+        { self.feedback.deferred = None; }
         self.look_up_what_is_kept();
         let mut conn = self.line().and_then(|l| {
             l.open();
@@ -1901,6 +1954,9 @@ impl Agent {
         let back = if looks { vec![] } else { self.task.back.clone() };
         // without a memory of earlier pictures each of them has to be a good one
         let small = self.vision.case.small && conn.is_some() && !self.sharp;
+        #[cfg(target_os = "macos")]
+        let size = self.live_view(&frame, small, why);
+        #[cfg(not(target_os = "macos"))]
         let size = self.vision.size(&frame, small);
         let scale = self.view.scale(frame.display) as f64;
         let views = if looks { vec![] } else { self.views(&frame, size) };
@@ -1939,7 +1995,7 @@ impl Agent {
         let told = self.head.as_ref().is_some_and(|h| h.known.clearing);
         let clearing = !told && !looks && self.head.as_ref().is_some_and(|h| h.tokens > full);
         let awaits = why == "next step" && self.task.steps.last().is_some_and(|s| s.text == Action::Wait { on: WaitFor::Screen }.describe());
-        let known = Known { task: self.task.id, heard: self.task.heard.len(), steps: self.task.steps.len(), frame: frame.clone(), sharp: !small || self.cfg.provider.small_height == FULL, page: self.pages.newest(), back: !back.is_empty(), think, open: self.task.open, awaits, clearing: told || clearing, preferences: self.preferences(), asked: self.looked };
+        let known = Known { task: self.task.id, heard: self.task.heard.len(), steps: self.task.steps.len(), frame: frame.clone(), sharp: !small || self.cfg.provider.small_height == FULL || cfg!(target_os = "macos") && size == frame.size_in(FULL), page: self.pages.newest(), back: !back.is_empty(), think, open: self.task.open, awaits, clearing: told || clearing, preferences: self.preferences(), asked: self.looked };
         self.log.ev("ask", json!({"id": id, "why": why, "heard": self.task.heard.chars().count(), "images": images, "height": size.1, "parts": views.iter().map(|v| v.area).collect::<Vec<_>>(), "film": film.as_ref().map(|f| json!({"looks": f.looks, "size": f.size, "ms": took})), "screen": frame.display + 1, "think": think,
             "line": conn, "from": self.head.as_ref().map(|h| h.flight), "tokens": self.head.as_ref().map(|h| h.tokens)}));
         let layout = displays::layout(&self.view.displays(), frame.display);
@@ -1954,6 +2010,15 @@ impl Agent {
         text += &(self.murmur() + &self.marks_text(&frame, size));
         text += &self.notes(why, think, clearing);
         text += &self.state(&frame, size);
+        #[cfg(target_os = "macos")]
+        if self.always().is_some() && !looks {
+            if several {
+                text += &format!(" Active image: display {}. Use only this image's top-left origin, never desktop offsets.", frame.display + 1);
+            }
+            if why == "stale" || self.task.steps.last().is_some_and(|s| s.unmoved) {
+                text += " Re-locate the target by its label in the latest image. If it is uncertain, inspect or ask instead of repeating the same click.";
+            }
+        }
         let link = conn.map(|conn| Link {
             conn,
             from: self.head.as_ref().map(|h| h.at.clone()),
@@ -1974,6 +2039,11 @@ impl Agent {
         }
         let again = (self.cfg.provider.plain_after_ms > 0 && !looks && !think && !ask.open).then(|| ask.clone());
         self.launch(id, why, ask, hold, basis, known);
+        #[cfg(target_os = "macos")]
+        if !looks && why != AHEAD {
+            self.feedback.pending = None;
+            self.live_receipt("sent");
+        }
         if let Some(f) = self.flights.get_mut(&id) {
             f.ask = again;
         }
@@ -2142,13 +2212,22 @@ impl Agent {
     /// The time, and the state of the user's pointer and keys.
     fn state(&self, frame: &Frame, size: (u32, u32)) -> String {
         let ((x, y), held) = if self.opts.sim.is_some() || cfg!(test) { ((960, 540), vec![]) } else { crate::input::real_pointer() };
-        let (x, y) = frame.from_desktop(x as f32, y as f32, size);
+        let pointer = if cfg!(target_os = "macos") &&
+            (x < frame.x || x >= frame.x + frame.w as i32 || y < frame.y || y >= frame.y + frame.h as i32)
+        {
+            // An off-screen cursor is not a target with negative coordinates.
+            displays::holding(&self.view.displays(), (x, y, x + 1, y + 1))
+                .map_or_else(|| "outside this image".into(), |i| format!("on display {}, outside this image", i + 1))
+        } else {
+            let (x, y) = frame.from_desktop(x as f32, y as f32, size);
+            format!("at ({x}, {y})")
+        };
         // Windows does not say who holds a key down
         let ours = self.task.holding();
         let held = if ours.is_empty() { held } else { vec![] };
         let ours = if ours.is_empty() { String::new() } else { format!(" You still hold down {}.", ours.join(", ")) };
         format!(
-            "\nIt is {}. Nothing on the screen has changed for {} ms. The user's mouse pointer is at ({x}, {y}), and they hold down {}.{ours}{}",
+            "\nIt is {}. Nothing on the screen has changed for {} ms. The user's mouse pointer is {pointer}, and they hold down {}.{ours}{}",
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             frame.at.elapsed().as_millis(),
             if held.is_empty() { "nothing".into() } else { held.join(", ") },
@@ -2502,6 +2581,10 @@ impl Agent {
     }
 
     fn on_model(&mut self, id: u64, size: (u32, u32), e: ModelEv) {
+        #[cfg(target_os = "macos")]
+        if matches!(e, ModelEv::End { .. } | ModelEv::Failed(_)) {
+            self.feedback.retiring.retain(|&old| old != id);
+        }
         if self.bind_approval() {
             let current = self.generation.load(Ordering::SeqCst);
             if self.flights.get(&id).is_some_and(|f| !f.current_at(current)) {
@@ -3323,6 +3406,8 @@ impl Agent {
         let id = self.counter as usize;
         let Some(a) = &mut self.acting else { return };
         a.running = Some(id);
+        #[cfg(target_os = "macos")]
+        self.next.new_speech(false);
         if !row {
             // for all of this answer: a click may come after a move to the same moving thing
             a.insist = std::mem::take(&mut self.task.sent_back);
@@ -3495,6 +3580,11 @@ impl Agent {
     fn interrupt(&mut self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.task.settling = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.feedback.pending = None;
+            self.feedback.deferred = None;
+        }
         self.drop_flights(|_| true);
         (self.dirty, self.look, self.held, self.put_off) = (false, None, None, None);
         if let Some(id) = self.marking.take().and_then(|m| m.open) {
@@ -3516,6 +3606,11 @@ impl Agent {
     /// End the current task. It is kept, for the user may want to go on with it.
     fn stop_task(&mut self, why: &str) {
         self.drop_work();
+        #[cfg(target_os = "macos")]
+        {
+            self.feedback.reset_words();
+            self.switching = None;
+        }
         (self.name, self.halted, self.sharp, self.closer, self.filmed) = (None, false, false, None, None);
         let by_user = matches!(why, SAID_STOP | HOTKEY_STOP | PRESSED_STOP);
         if by_user {
@@ -3711,6 +3806,18 @@ impl Agent {
             }
             GuardEv::Takeover(touch) => {
                 self.touch = Instant::now();
+                // Native input revokes the generation before dispatch. Also
+                // cancel local timers here, even before a first tool call or
+                // if the guard was entered directly from the GUI/simulator.
+                #[cfg(target_os = "macos")]
+                {
+                    if self.feedback.pending.take().is_some() {
+                        self.dirty = false;
+                    }
+                    if self.feedback.deferred.take().is_some() {
+                        self.put_off = None;
+                    }
+                }
                 let going = !self.task.steps.is_empty() && self.task.finished.is_none() && !self.task.resting;
                 let current = self.generation.load(Ordering::SeqCst);
                 let revoked = self.bind_approval() && self.flights.values().any(|f| !f.current_at(current));
@@ -3895,8 +4002,18 @@ impl Agent {
         }
         self.stops_while_talking(now);
         self.closes_by_itself(now);
+        #[cfg(target_os = "macos")]
+        self.advance_live_request(now);
         if self.held.is_some_and(|(t, _)| now > t + TAIL_WAIT) && let Some((_, why)) = self.held {
             self.ask(why);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(old) = self.feedback.deferred
+            && (old != (self.task.id, self.task.heard.len(), self.generation.load(Ordering::SeqCst))
+                || self.always().is_none() || self.task.finished.is_some() || self.stopped)
+        {
+            self.feedback.deferred = None;
+            self.put_off = None;
         }
         if let Some(why) = self.put_off.filter(|_| self.picture().is_some()) {
             self.ask(why);
@@ -4007,10 +4124,14 @@ impl Agent {
         }
         self.ask_meanwhile();
         // the window in front changed while the model is still thinking about the old picture: ask again with a new one
-        let front = self.foreground();
-        // what nobody has asked for yet can be asked again once somebody does
-        self.drop_flights(|f| f.why == AHEAD && f.ahead.is_some() && f.basis.foreground != front);
-        if self.acting.is_none() && self.flights.values().any(|f| !f.quick && !f.got && f.basis.foreground != front) {
+        // Avoid enumerating every macOS window on every tick while only listening.
+        // Real input still checks the foreground just before acting.
+        let front = self.flights.values().any(|f| f.ahead.is_some() || self.acting.is_none() && !f.quick && !f.got)
+            .then(|| self.foreground());
+        if let Some(front) = front {
+            self.drop_flights(|f| f.why == AHEAD && f.ahead.is_some() && f.basis.foreground != front);
+        }
+        if self.acting.is_none() && front.is_some_and(|front| self.flights.values().any(|f| !f.quick && !f.got && f.basis.foreground != front)) {
             self.log.ev("picture_outdated", json!({}));
             let looks = self.flights.values().find(|f| f.looks()).map(|f| f.why);
             self.drop_flights(|_| true);

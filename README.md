@@ -1,6 +1,6 @@
 # SayHand for Mac
 
-用语音操作 Mac，或让 SayHand 在屏幕上画箭头、圈出下一步要点的位置。按住右侧 Option 说话，随时可以用鼠标和键盘接管。**连续按两次 Esc 可紧急停止。**
+用语音操作 Mac，或让 SayHand 在屏幕上画箭头、圈出下一步要点的位置。可按住右侧 Option 说话，也能开启[直接说话](README-macOS.md#直接说话)连续下指令。随时可以用鼠标和键盘接管。**连续按两次 Esc 可紧急停止。**
 
 [安装和使用](README-macOS.md) · [构建步骤](README-macOS.md#构建) · [31 类动作](docs/macOS-actions.md) · [验证范围](docs/macOS-verification.md) · [English](README.en.md) · [MIT](LICENSE)
 
@@ -8,7 +8,7 @@
 
 | 版本 | 说明 |
 | --- | --- |
-| [`macos`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos) | 默认开发分支，面向 Apple Silicon。部署目标为 macOS 14 及以上，当前在 macOS 27.3 上验证 |
+| [`macos`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos) | 第 15 版，面向 Apple Silicon 和 macOS 14 及以上。支持边执行边显示语音与任务进度 |
 | [`macos-v0.2.0-build.14`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos-v0.2.0-build.14) | 第 14 版完整源码，基于上游 [`7a3c779`](https://github.com/Lenfaa/SayHand/commit/7a3c779adc402fa5731fdbd4f8d1de0f37a43a3b) |
 | [`main`](https://github.com/momayer718-a11y/SayHand-Mac/tree/main) | 保留创建 Fork 时的上游分支，方便比较原版和移植版 |
 

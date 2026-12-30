@@ -93,6 +93,19 @@ private final class EditorPanel: NSPanel { override var canBecomeKey: Bool { tru
 final class HUD: NSObject, NSTextFieldDelegate {
     private let win = hudPanel(false)
     var viewForInspection: NSView? { win.contentView }
+    let liveStrip = LiveStrip()
+    private struct LiveLayout: Equatable {
+        let screen: [Int]?
+        let stop, sharing, zh: Bool
+    }
+    private var liveLayout: LiveLayout?
+    private var wasLive = false
+    var hideLiveText: Bool { UserDefaults.standard.bool(forKey: "SayHand.hideLiveText") }
+    func toggleLiveText() {
+        UserDefaults.standard.set(!hideLiveText, forKey: "SayHand.hideLiveText")
+        liveStrip.clearWords()
+    }
+    var receivesVoice: Bool { !off && face["mic"] as? Bool == true && face["live"] as? Bool == true }
     private var editor: EditorPanel?
     private var previous: NSRunningApplication?
     private var ttl: Timer?
@@ -112,15 +125,37 @@ final class HUD: NSObject, NSTextFieldDelegate {
         update()
     }
     private let positionKey = "SayHand.bubble.position.v1"
+    // The capture excludes this app, but the real window still intercepts
+    // input. Temporarily move one row away from a covered destination. Never
+    // move a consent dialog or save the temporary position as a user choice.
+    func makeRoom(for point: [Int]) {
+        guard point.count == 2, liveLayout?.stop == true, win.isVisible,
+              face["question"] == nil || face["question"] is NSNull,
+              trouble["error"] == nil, let area = win.screen?.visibleFrame,
+              UITest.enabled || NSEvent.pressedMouseButtons == 0 else { return }
+        let old = win.frame
+        let target = desktopRect(CGRect(x: point[0], y: point[1], width: 1, height: 1))
+        guard old.insetBy(dx: -6, dy: -6).intersects(target) else { return }
+        let distance = old.height + 18
+        let direction: CGFloat = old.midY > area.midY ? -1 : 1
+        let next = old.offsetBy(dx: 0, dy: distance * direction)
+        guard area.contains(next), !next.intersects(target) else { return }
+        protectPanel("hudMove", old)
+        protectPanel("hud", next)
+        win.setFrameOrigin(next.origin)
+        protectPanel("hudMove", nil)
+    }
     func rememberPosition() {
         guard let screen = win.screen else { return }
         let v = screen.visibleFrame
         let x = (win.frame.midX - v.minX) / v.width
         let y = (win.frame.midY - v.minY) / v.height
+        liveLayout = nil
         UserDefaults.standard.set([x, y], forKey: positionKey)
         update()
     }
     func resetPosition() {
+        liveLayout = nil
         UserDefaults.standard.removeObject(forKey: positionKey)
         update()
     }
@@ -130,6 +165,10 @@ final class HUD: NSObject, NSTextFieldDelegate {
         let mic = face["mic"] as? Bool == true
         let listening = face["hears"] as? Bool == true
         let error = trouble["error"] as? String
+        if wasLive && !receivesVoice { liveStrip.reset() }
+        wasLive = receivesVoice
+        let dual = receivesVoice && question == nil && error == nil
+        if !dual { liveStrip.pauseClock() }
         var title = bar["text"] as? String ?? ""
         if face["lost"] as? Bool == true { title = tr("重新连接中…", "Reconnecting…") }
         if mic && title.isEmpty { title = listening ? tr("正在听", "Listening") : tr("麦克风已打开", "Mic on") }
@@ -140,17 +179,27 @@ final class HUD: NSObject, NSTextFieldDelegate {
         if (off && gui) || (!gui && bar.isEmpty && tip.isEmpty)
             || (hidden && !stop && !mic && question == nil && error == nil)
         {
+            liveLayout = nil
             protectPanel("hud", nil)
             win.orderOut(nil)
             return
         }
         let screenBounds = (bar["screen"] as? [Int]) ?? (face["place"] as? [Any])?.first as? [Int]
+        var layout: LiveLayout?
+        if dual {
+            liveStrip.work(face, bar: bar, note: tip)
+            layout = LiveLayout(screen: screenBounds, stop: stop, sharing: face["sharing"] as? Bool == true, zh: chineseUI)
+            if layout == liveLayout && win.isVisible { return }
+        }
+        liveLayout = nil
         var screen = NSScreen.screens.first
         if let a = screenBounds, a.count == 4 {
             let target = desktopRect(CGRect(x: a[0], y: a[1], width: a[2], height: a[3]))
-            screen = NSScreen.screens.max {
-                $0.frame.intersection(target).width < $1.frame.intersection(target).width
+            func area(_ s: NSScreen) -> CGFloat {
+                let visible = s.frame.intersection(target)
+                return visible.isNull ? 0 : visible.width * visible.height
             }
+            screen = NSScreen.screens.max { area($0) < area($1) }
         }
         guard let screen else { return }
         let stack = NSStackView()
@@ -174,14 +223,17 @@ final class HUD: NSObject, NSTextFieldDelegate {
             live.textColor = .systemOrange
             stack.addArrangedSubview(live)
         }
-        if mic {
+        if dual {
+            liveStrip.removeFromSuperview()
+            stack.addArrangedSubview(liveStrip)
+        } else if mic {
             let led = NSImageView(
                 image: NSImage(
                     systemSymbolName: listening ? "waveform" : "mic.fill", accessibilityDescription: "Mic")!)
             led.contentTintColor = .systemOrange
             stack.addArrangedSubview(led)
         }
-        if !title.isEmpty {
+        if !dual && !title.isEmpty {
             let text = NSTextField(wrappingLabelWithString: title)
             text.font = .systemFont(ofSize: 13, weight: .medium)
             text.textColor = .white
@@ -196,6 +248,11 @@ final class HUD: NSObject, NSTextFieldDelegate {
         func action(_ label: String, _ command: String, _ color: NSColor) {
             let b = NSButton(title: label, target: self, action: #selector(button(_:)))
             b.identifier = NSUserInterfaceItemIdentifier(command)
+            if command == "stop" || command == "pause" {
+                let hint = command == "stop" ? tr("停止当前任务", "Stop task") : tr("暂停语音会话", "Pause voice session")
+                b.toolTip = hint
+                b.setAccessibilityLabel(hint)
+            }
             b.isBordered = false
             b.font = .systemFont(ofSize: 12, weight: .semibold)
             b.contentTintColor = .white
@@ -205,7 +262,7 @@ final class HUD: NSObject, NSTextFieldDelegate {
             b.attributedTitle = NSAttributedString(
                 string: label, attributes: [.foregroundColor: NSColor.white, .font: b.font!])
             b.heightAnchor.constraint(equalToConstant: 25).isActive = true
-            b.widthAnchor.constraint(equalToConstant: max(26, b.intrinsicContentSize.width + 16)).isActive = true
+            b.widthAnchor.constraint(equalToConstant: dual ? 28 : max(26, b.intrinsicContentSize.width + 16)).isActive = true
             stack.addArrangedSubview(b)
         }
         if question != nil {
@@ -248,6 +305,7 @@ final class HUD: NSObject, NSTextFieldDelegate {
         ])
         win.orderFrontRegardless()
         win.invalidateShadow()
+        liveLayout = layout
     }
     @objc private func button(_ b: NSButton) {
         guard let name = b.identifier?.rawValue else { return }

@@ -105,6 +105,60 @@ enum UITest {
         return false
     }
     @MainActor
+    static func inspectLive(_ ui: Desktop) -> Bool {
+        // Three successive utterances while the same task is running.
+        // Exercise the actual bridge handlers, including redundant face
+        // notifications, rather than changing the labels directly.
+        var busy: Payload = [
+            "live": true, "mic": true, "up": true, "stage": "click", "display_number": 2,
+            "bar": ["stop": true, "text": tr("执行中", "Working")] as Payload
+        ]
+        ui.receive("face", busy)
+        guard let panel = ui.hud.viewForInspection else { return false }
+        for db in [-53, -41, -31, -21, -36, -30, -22, -38] { ui.receive("voiceMeter", db) }
+        let strip = ui.hud.liveStrip
+        guard strip.visibleText.first == tr("正在听", "Listening") else { return false }
+        guard snapshot(panel, "live-listen") else { return false }
+        for phrase in [tr("打开日历", "Open Calendar"), tr("切到周视图", "Show week view"),
+                       tr("再看看周三下午", "Check Wednesday afternoon")] {
+            ui.receive("voiceWords", phrase)
+            ui.receive("voiceReceipt", "accepted")
+            for i in 0..<16 {
+                busy["hears"] = i % 2 == 0
+                ui.receive("face", busy)
+                ui.receive("voiceMeter", -25 - (i * 13 % 23))
+            }
+            guard ui.hud.viewForInspection === panel,
+                  strip.visibleText == [tr("正在听", "Listening"), phrase, tr("正在点击", "Clicking"),
+                                         tr("屏幕 2", "Display 2"), tr("已接收", "Received")] else { return false }
+        }
+        guard snapshot(panel, "live-busy"), let host = panel.window else { return false }
+        let covered = desktopRect(host.frame)
+        let point = [Int(covered.midX), Int(covered.midY)]
+        ui.receive("pointerTarget", point)
+        guard !desktopRect(host.frame).intersects(covered) else { return false }
+        let after = host.frame
+        ui.receive("pointerTarget", point)
+        guard host.frame == after, ui.hud.viewForInspection === panel else { return false }
+        busy["stage"] = "locate"
+        ui.receive("face", busy)
+        ui.receive("voiceReceipt", "sent")
+        guard strip.visibleText[0] == tr("正在听", "Listening"),
+              strip.visibleText[4] == tr("已提交", "Submitted"),
+              strip.visibleText[2] == tr("正在定位目标", "Finding target"),
+              ui.hud.viewForInspection === panel,
+              snapshot(panel, "live-sent") else { return false }
+        ui.receive("voiceClear", true)
+        guard !strip.visibleText.contains(tr("再看看周三下午", "Check Wednesday afternoon")) else { return false }
+        ui.receive("voiceWords", tr("切到窗口", "Switch windows"))
+        ui.receive("face", ["mic": false, "live": true, "lost": true] as Payload)
+        ui.receive("voiceReceipt", "sent")
+        guard !strip.visibleText.contains(tr("切到窗口", "Switch windows")) else { return false }
+        print("UI_LIVE_OK 3 utterances, stable layout, separate microphone and action, cleared on disconnect")
+        return true
+    }
+
+    @MainActor
     static func inspect(_ page: WKWebView) async -> Bool {
         do {
             let result = try await page.evaluateJavaScript(
@@ -165,6 +219,7 @@ enum UITest {
             try await Task.sleep(nanoseconds: 180_000_000)
             guard snapshot(ui.controls.window?.contentView, "controls"), snapshot(ui.hud.viewForInspection, "task")
             else { return false }
+            guard inspectLive(ui) else { return false }
             ui.hud.face = [
                 "question": tr("允许在测试文档中输入“周三开会”吗？", "Type “Meeting on Wednesday” in the test document?")
             ]

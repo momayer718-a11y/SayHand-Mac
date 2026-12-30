@@ -144,6 +144,9 @@ pub fn layout(displays: &[Display], now: usize) -> String {
 pub struct View {
     displays: RwLock<Arc<Vec<Display>>>,
     want: AtomicUsize,
+    // A weak reference lets capture shutdown disconnect the channel normally.
+    #[cfg(target_os = "macos")]
+    pub(crate) wake_capture: Mutex<std::sync::Weak<std::sync::mpsc::SyncSender<()>>>,
     /// The window in front and its display, as last seen.
     seen: Mutex<Option<(u64, Option<usize>)>>,
     /// Never followed: the console this program runs in.
@@ -153,7 +156,11 @@ pub struct View {
 impl View {
     pub fn new(displays: Vec<Display>, ignore: u64) -> Self {
         let displays = if displays.is_empty() { vec![Display { x: 0, y: 0, w: 1920, h: 1080, scale: 100, primary: true }] } else { displays };
-        Self { displays: RwLock::new(Arc::new(displays)), want: AtomicUsize::new(0), seen: Mutex::new(None), ignore }
+        Self {
+            displays: RwLock::new(Arc::new(displays)), want: AtomicUsize::new(0), seen: Mutex::new(None), ignore,
+            #[cfg(target_os = "macos")]
+            wake_capture: Default::default(),
+        }
     }
 
     pub fn displays(&self) -> Arc<Vec<Display>> {
@@ -190,7 +197,14 @@ impl View {
         if i >= all.len() {
             return false;
         }
-        self.want.store(i, Ordering::Relaxed);
+        let changed = self.want.swap(i, Ordering::Relaxed) != i;
+        #[cfg(target_os = "macos")]
+        if changed && let Some(wake) = self.wake_capture.lock().unwrap().upgrade() {
+            // Several changes before the next poll need only one wakeup.
+            let _ = wake.try_send(());
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = changed;
         true
     }
 

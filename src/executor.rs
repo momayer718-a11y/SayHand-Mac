@@ -115,7 +115,7 @@ pub enum Job {
 /// What the agent has in store after the step being done, from the same answer of the model. It may turn up while that step still waits
 /// for the screen.
 #[derive(Default)]
-pub struct Next(AtomicU8);
+pub struct Next(AtomicU8, std::sync::atomic::AtomicBool);
 
 impl Next {
     const KEYS: u8 = 1;
@@ -148,6 +148,20 @@ impl Next {
     }
     pub fn last(&self) -> bool {
         self.0.load(Ordering::Relaxed) == Self::NONE_COMES
+    }
+    // A pause immediately before waiting for the UI can end as soon as
+    // the picture settles. Explicit pauses before clicks or keys stay timed.
+    fn waits(&self) -> bool {
+        self.get() == Self::WAIT
+    }
+    // An actionable revision may wake a screen-only wait, never a mouse
+    // down, a key hold, a focus check or a keyboard timing interval.
+    #[cfg(target_os = "macos")]
+    pub fn new_speech(&self, yes: bool) {
+        self.1.store(yes, Ordering::Release);
+    }
+    fn spoken(&self) -> bool {
+        cfg!(target_os = "macos") && self.1.load(Ordering::Acquire)
     }
     fn get(&self) -> u8 {
         Some(self.0.load(Ordering::Relaxed) & !(Self::MOVES | Self::GRABS)).filter(|&v| v != Self::NONE_COMES).unwrap_or(0)
@@ -489,6 +503,9 @@ impl Executor {
         loop {
             self.live(gen_)?;
             self.tend()?;
+            if !self.grip.holds() && self.next.spoken() {
+                return Ok(());
+            }
             // in short pieces, for the user may change their mind, and what is held down has to be looked after
             let (piece, cut) = (Instant::now() + BEAT, Cell::new(false));
             self.store.settle(from, s, || {
@@ -664,6 +681,12 @@ impl Executor {
 
     /// Moves only our own pointer.
     fn travel(&mut self, gen_: u64, x: i32, y: i32) -> Result<(), Kind> {
+        // Move only the assistant's own HUD, once per destination. Input
+        // still checks all protected windows and the exact focus at post time.
+        #[cfg(target_os = "macos")]
+        if !self.practice && crate::ui::has_front() && self.generation.load(Ordering::SeqCst) == gen_ {
+            crate::mac::notify("pointerTarget", serde_json::json!([x, y]));
+        }
         // when it is not on the screen it comes in from the edge
         let from = self.tip.get().unwrap_or_else(|| {
             let f = self.store.latest();
@@ -749,7 +772,7 @@ impl Executor {
                 let (before, from) = (self.store.latest(), if self.follows { self.last_press } else { Instant::now() });
                 let ms = Duration::from_millis(*ms);
                 // how long something is held down may well be what is meant
-                if self.pass_until(gen_, from + ms, |h| !h.grip.holds() && h.next.last())? {
+                if self.pass_until(gen_, from + ms, |h| !h.grip.holds() && (h.next.last() || h.next.spoken() || cfg!(target_os = "macos") && h.next.waits()))? {
                     self.rested = true;
                     let s = Settle::patient(self.settle.quiet);
                     self.rest(gen_, from, Settle { first: s.first.min(ms), ..s })?;
@@ -1437,6 +1460,40 @@ mod tests {
         r.next.none_comes();
         let (_, rested, took) = r.then(Action::Pause { ms: 600 });
         assert!(!rested && took >= 500, "{took}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_live_actionable_input_wakes_only_a_passive_wait() {
+        let r = rig(Speed::Fast);
+        let next = r.next.clone();
+        std::thread::spawn(move || {
+            nap(80);
+            next.new_speech(true);
+        });
+        let (_, _, took) = r.then(Action::Wait { on: crate::action::WaitFor::Screen });
+        assert!(took < 500, "the old screen wait delayed a newer instruction by {took} ms");
+        r.go(Action::Hold { keys: "w".into() });
+        let (_, rested, took) = r.then(Action::Pause { ms: 300 });
+        assert!(!rested && took >= 240, "a key hold must keep its duration");
+        r.next.new_speech(false);
+        assert!(!r.next.spoken());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_live_pause_then_screen_wait_reacts_to_the_first_change() {
+        let r = rig(Speed::Fast);
+        r.next.set(Some(&Action::Pause { ms: 3000 }), false);
+        r.go(Action::Click { x: 400, y: 300 });
+        r.next.set(Some(&Action::Wait { on: crate::action::WaitFor::Screen }), false);
+        r.changes_after(100);
+        let (kind, rested, elapsed) = r.then(Action::Pause { ms: 3000 });
+        assert_eq!(kind, Kind::Done { changed: true });
+        assert!(rested && (80..600).contains(&elapsed), "took {elapsed} ms");
+        r.next.none_comes();
+        let (_, _, extra) = r.then(Action::Wait { on: crate::action::WaitFor::Screen });
+        assert!(extra < 200, "waited twice for the same change: {extra} ms");
     }
 
     #[test]

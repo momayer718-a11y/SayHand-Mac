@@ -26,7 +26,7 @@ struct Target {
     store: Arc<FrameStore>,
 }
 pub struct Capture(
-    Option<std::sync::mpsc::Sender<()>>,
+    Option<Arc<std::sync::mpsc::SyncSender<()>>>,
     Option<std::thread::JoinHandle<()>>,
 );
 impl Drop for Capture {
@@ -39,7 +39,9 @@ impl Drop for Capture {
 }
 pub fn start(store: Arc<FrameStore>, fps: u32, view: Arc<View>) -> Capture {
     store.invalidate_display();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let tx = Arc::new(tx);
+    *view.wake_capture.lock().unwrap() = Arc::downgrade(&tx);
     let handle = std::thread::spawn(move || {
         let mut at = None;
         let mut last = None;
@@ -72,9 +74,9 @@ pub fn start(store: Arc<FrameStore>, fps: u32, view: Arc<View>) -> Capture {
                 unsafe { sh_screen(token, d.x, d.y, d.w as i32, d.h as i32, fps.clamp(5, 60)) }
                 at = Some(i);
             }
-            if !matches!(
+            if matches!(
                 rx.recv_timeout(Duration::from_millis(150)),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
             ) {
                 break;
             }
@@ -112,12 +114,21 @@ pub unsafe extern "C" fn sh_frame(token: u64, pixels: *const u8, w: i32, h: i32,
         if d.w != w as u32 || d.h != h as u32 {
             return;
         }
-        let mut bytes = Vec::with_capacity(w as usize * h as usize * 4);
-        for y in 0..h {
-            bytes.extend_from_slice(unsafe {
-                std::slice::from_raw_parts(pixels.add(y as usize * stride as usize), w as usize * 4)
-            });
-        }
+        let row = w as usize * 4;
+        let length = row * h as usize;
+        // A full-width BGRA surface can be copied in one operation. Never
+        // read row padding (including beyond the last row) on other screens.
+        let bytes = if stride as usize == row {
+            unsafe { std::slice::from_raw_parts(pixels, length) }.to_vec()
+        } else {
+            let mut bytes = Vec::with_capacity(length);
+            for y in 0..h {
+                bytes.extend_from_slice(unsafe {
+                    std::slice::from_raw_parts(pixels.add(y as usize * stride as usize), row)
+                });
+            }
+            bytes
+        };
         t.store.push(Frame {
             w: d.w,
             h: d.h,
@@ -186,6 +197,11 @@ mod tests {
             frame.bgra,
             [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]
         );
+        let packed = [14u8; 16];
+        unsafe {
+            sh_frame(1234, packed.as_ptr(), 2, 2, 8);
+        }
+        assert_eq!(store.latest().unwrap().bgra, packed);
         ACTIVE.lock().unwrap().take();
         store.invalidate_display();
         unsafe {

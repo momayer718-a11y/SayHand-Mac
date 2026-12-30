@@ -13,6 +13,12 @@ Open the waveform icon in the menu bar and choose **Offline practice** to explor
 > [!WARNING]
 > Online sessions can send speech, commands and screenshots to your model provider and incur charges. Visual requests can include screenshots even when continuous video is off. Streaming can trigger an action before key release. Check the target and watch for repeated input.
 
+## Hands-free mode on Mac
+
+Select the continuous voice option in Settings & accounts and start or pause a session with **Control + Option + Command + S**. GPT Live can keep streaming audio and incurring charges until paused. Press Escape twice to stop the current task.
+
+Build 15 separates microphone activity, temporary captions and request receipts from the active operation and display number. “Heard” means transcription arrived. “Received” means the speech service identified an actionable request. “Submitted” indicates a request was started, and adjacent updates can be combined. Check the actual window for the result. Right-click the bubble to hide captions. This changes local display only. Sharper images for new targets and retries, and requests already in progress, may affect cost.
+
 ## Original Windows guide
 
 Operate a Windows PC by voice. You say what you want; a model looks at screenshots and uses the mouse and keyboard for you, or draws on the screen to show you how.

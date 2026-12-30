@@ -3720,3 +3720,194 @@ async fn mac_teaching_during_a_soft_pause_keeps_only_drawing_authority() {
 #[cfg(target_os = "macos")]
 #[path = "mac/live_safety_tests.rs"]
 mod live_safety_tests;
+
+// No microphone, real desktop or model endpoint is involved.
+#[cfg(target_os = "macos")]
+mod mac_live_flow {
+    use super::*;
+
+    fn live(name: &str) -> Rig {
+        let mut r = rig(name);
+        r.a.cfg.model.max_parallel = 1;
+        r.a.cfg.model.quick = false;
+        r
+    }
+
+    #[tokio::test]
+    async fn mac_live_three_turns_replace_only_the_obsolete_check() {
+        let mut r = live("live-fast-follow");
+        r.hear("打开日历", 0.99, 0.98);
+        let first = r.flight();
+        assert_eq!(r.a.live_stage(), "locate");
+        r.reply(first, click(50, 60));
+        assert_eq!(r.a.live_stage(), "click");
+        r.hear("然后切到周视图", 0.99, 0.99);
+        let now = Instant::now();
+        r.a.advance_live_request(now + Duration::from_secs(1));
+        assert_eq!(r.a.live_stage(), "click", "in-progress input owns the executor");
+        r.done(true);
+        let check = r.flight();
+        assert_eq!(r.a.flights[&check].known.heard, r.a.task.heard.len());
+        r.hear("再看周三下午", 0.99, 0.98);
+        assert!(r.a.dirty);
+        assert_eq!(r.a.live_stage(), "update");
+        let now = Instant::now();
+        r.a.advance_live_request(now + Duration::from_millis(120));
+        assert_eq!(r.flight(), check, "group adjacent transcript pieces");
+        r.a.advance_live_request(now + Duration::from_millis(540));
+        let fresh = r.flight();
+        assert!(fresh > check && !r.a.flights.contains_key(&check));
+        assert_eq!(r.a.flights[&fresh].known.heard, r.a.task.heard.len());
+        assert!(r.a.task.heard.contains("周视图") && r.a.task.heard.contains("周三下午"));
+        r.answers(check, vec![click(8, 9), Action::Done]);
+        assert_eq!(r.flight(), fresh, "late old work cannot revive");
+        assert_eq!(r.presses().len(), 1);
+        r.reply(fresh, click(200, 210));
+        assert_eq!(r.presses().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mac_live_a_hedge_cannot_block_a_fresh_decision_for_its_full_lifetime() {
+        let mut r = live("live-two-obsolete");
+        r.hear("查看日历", 0.99, 0.99);
+        let old = r.flight();
+        r.a.flights.get_mut(&old).unwrap().hedged = true;
+        r.a.ask("hedge");
+        let hedge = r.flight();
+        r.hear("接着看下周的安排", 0.99, 0.99);
+        for f in r.a.flights.values_mut() { f.t0 -= Duration::from_secs(3); }
+        r.silence(220);
+        let new = r.flight();
+        assert!(new > hedge && r.a.flights.len() == 1);
+        r.answers(old, vec![Action::Wait { on: WaitFor::Screen }]);
+        r.answers(hedge, vec![click(8, 8)]);
+        assert_eq!(r.flight(), new);
+        assert!(r.presses().is_empty());
+        r.hear("只看下午", 0.99, 0.98);
+        r.a.advance_live_request(Instant::now() + Duration::from_millis(620));
+        assert_eq!(r.flight(), new, "continuous speech must not spawn a request for every fragment");
+        r.a.advance_live_request(Instant::now() + Duration::from_millis(1100));
+        assert!(r.flight() > new);
+    }
+
+    #[tokio::test]
+    async fn mac_live_no_preemption_on_unjudged_negative_incomplete_or_revoked_words() {
+        for (index, extra) in ["unjudged", "background", "not ready", "takeover", "native takeover", "stop", "revoked", "incomplete"].iter().enumerate() {
+            let mut r = live(&format!("live-no-preempt-{index}"));
+            r.hear("打开资料", 0.99, 0.99);
+            r.hear("再看附件", 0.99, 0.99);
+            match *extra {
+                "unjudged" => r.a.on_heard("再看一下", 0),
+                "background" => r.hear("这句话是对同事说的", 0.01, 0.99),
+                "not ready" => r.hear("等我再想想", 0.99, 0.01),
+                "takeover" => r.a.on_guard(GuardEv::Takeover(Touch::Button)),
+                "native takeover" => {
+                    r.a.generation.fetch_add(1, Ordering::SeqCst);
+                    r.a.on_guard(GuardEv::Takeover(Touch::Button));
+                    assert!(r.a.paused.is_some() && r.a.flights.is_empty());
+                }
+                "stop" => r.a.stop_task(PRESSED_STOP),
+                "revoked" => { r.a.generation.fetch_add(1, Ordering::SeqCst); }
+                _ => r.hear("改成", 0.99, 0.99),
+            }
+            let before = r.a.counter;
+            r.a.advance_live_request(Instant::now() + Duration::from_secs(3));
+            assert_eq!(r.a.counter, before, "{extra}");
+            assert!(r.presses().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn mac_live_first_frame_gap_keeps_one_command_and_stop_clears_it() {
+        for stop in [false, true] {
+            let mut r = live(&format!("live-capture-gap-{stop}"));
+            r.a.store.invalidate_display();
+            r.hear("打开设置", 0.99, 0.99);
+            assert_eq!(r.a.put_off, Some("speech"));
+            assert_eq!(r.a.live_stage(), "frame");
+            assert!(r.asked().is_none());
+            if stop { r.a.stop_task(PRESSED_STOP); }
+            r.a.store.push(flat(1920, 1080, 150));
+            r.a.on_tick();
+            assert_eq!(r.asked(), (!stop).then_some("speech"));
+            assert!(r.a.put_off.is_none());
+            assert_eq!(r.a.flights.len(), if stop { 0 } else { 1 });
+        }
+    }
+
+    #[tokio::test]
+    async fn mac_live_waiting_for_a_frame_does_not_bind_a_later_unjudged_turn() {
+        for revoked in [false, true] {
+            let mut r = live(&format!("live-frame-revoke-{revoked}"));
+            r.a.store.invalidate_display();
+            r.hear("查看日历", 0.99, 0.99);
+            assert!(r.a.feedback.deferred.is_some());
+            if revoked {
+                r.a.generation.fetch_add(1, Ordering::SeqCst);
+            } else {
+                r.a.on_heard("这是另一件事", 0);
+            }
+            r.a.store.push(flat(1920, 1080, 150));
+            r.a.on_tick();
+            assert!(r.a.put_off.is_none() && r.a.feedback.deferred.is_none());
+            assert!(r.asked().is_none() && r.presses().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn mac_live_cross_screen_pointer_does_not_look_like_a_coordinate_in_the_image() {
+        let r = live("live-relative-pointer");
+        let second = second();
+        let state = r.a.state(&second, second.size_in(600));
+        assert!(state.contains("on display 1, outside this image"), "{state}");
+        assert!(!state.contains("pointer is at (-"));
+    }
+
+    #[tokio::test]
+    async fn mac_live_larger_first_view_and_one_sharp_retry_preserve_global_coordinates() {
+        let mut r = live("live-sharp-view");
+        Arc::make_mut(&mut r.a.vision).provider.api = crate::config::Api::OpenAi;
+        Arc::make_mut(&mut r.a.vision).provider.small_height = 600;
+        let mut frame = flat(2560, 1440, 0);
+        frame.x = -2560;
+        frame.y = -320;
+        frame.display = 1;
+        let size = r.a.live_view(&frame, true, "speech");
+        assert_eq!(size, (1536, 864));
+        assert_eq!(r.a.live_view(&frame, true, "screen"), frame.size_in(600));
+        assert_eq!(r.a.live_view(&frame, true, "display"), size);
+        assert_eq!(r.a.live_view(&frame, false, "display"), frame.size_in(FULL));
+        for point in [(-2400.0, -148.0), (-1180.0, 876.0), (-202.0, 720.0)] {
+            let p = frame.from_desktop(point.0, point.1, size);
+            let back = frame.to_desktop(p.0, p.1, size);
+            assert!((back.0 - point.0 as i32).abs() <= 2 && (back.1 - point.1 as i32).abs() <= 2);
+        }
+        r.hear("点日历", 0.99, 0.99);
+        r.reply(r.flight(), click(60, 90));
+        r.done(false);
+        assert_eq!(r.a.live_view(&frame, true, "next step"), frame.size_in(FULL));
+        Arc::make_mut(&mut r.a.vision).provider.small_height = 540;
+        assert_eq!(r.a.live_view(&frame, true, "speech"), frame.size_in(540));
+    }
+
+    #[tokio::test]
+    async fn mac_live_screen_switch_does_not_send_the_previous_display() {
+        let mut r = live("live-switch-gap");
+        let (wake, offered) = std::sync::mpsc::sync_channel(1);
+        let wake = Arc::new(wake);
+        *r.a.view.wake_capture.lock().unwrap() = Arc::downgrade(&wake);
+        r.hear("切到副屏", 0.99, 0.99);
+        let id = r.flight();
+        r.answers(id, vec![Action::SwitchDisplay { screen: 2 }]);
+        assert!(offered.try_recv().is_ok(), "explicit switch wakes capture");
+        assert_eq!(r.a.live_stage(), "switch");
+        r.hear("然后查看日历", 0.99, 0.99);
+        assert!(r.asked().is_none() && r.a.picture().is_none());
+        r.a.store.push(second());
+        r.a.on_tick();
+        assert_eq!(r.a.flights.len(), 1);
+        let latest = &r.a.flights[&r.flight()];
+        assert_eq!((latest.basis.frame.display, latest.known.heard), (1, r.a.task.heard.len()));
+        assert!(r.a.put_off.is_none());
+    }
+}
