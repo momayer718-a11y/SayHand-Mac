@@ -39,6 +39,27 @@ def check_arrows():
 
 def main():
     check_arrows()
+    sample=[sys.executable, "-B", HERE/"model-trial.py", "--case", "1", "--local-speech"]
+    for mode in ("text","live"):
+        assert subprocess.run([*sample,"--mode",mode],capture_output=True).returncode==2
+    local=json.loads(subprocess.check_output([*sample,"--mode","hold"],text=True))
+    assert local["preview"] and local["local_speech"] and not local["contacted_provider"]
+    assert subprocess.run([*sample,"--mode","hold","--candidate-sha256","0"*64],capture_output=True).returncode==2
+    assert subprocess.run([*sample,"--mode","hold","--candidate-sha256","../arbitrary",
+                           "--send-sample","--additional-usd","0.01"],capture_output=True).returncode==2
+    if (HERE.parent/"dist/SHA256SUMS").is_file():
+        try:
+            trial.verified_client("0"*64)
+        except RuntimeError as e:
+            assert "digest" in str(e)
+        else:
+            raise AssertionError("Mismatched binary accepted")
+    for case, phrase in trial.SHORT.items():
+        args=[sys.executable,"-B",HERE/"model-trial.py","--case",str(case),"--mode","hold","--short-command"]
+        assert subprocess.run(args,capture_output=True).returncode==2
+        p=json.loads(subprocess.check_output([*args,"--no-hints"],text=True))
+        assert p["spoken_instruction"]==phrase and not p["contacted_provider"]
+        assert p["instruction"]==trial.describe("openai","hold",case)["instruction"]
     for case,phrase in trial.LITERAL.items():
         args=[sys.executable, "-B", HERE/"model-trial.py", "--mode", "hold", "--case", str(case),
               "--literal-text", "--streaming-delay", "minimal"]
@@ -53,6 +74,12 @@ def main():
     assert check["one_release_one_submission"] and check["preview_while_held"]
     assert check["first_preview_ms"] == 100 and check["release_to_submit_ms"] == 100
     assert check["release_to_first_call_ms"] == 400 and check["release_to_first_change_ms"] == 500
+    enriched=[trace[0],dict(ev="hold_voice",id=7,t=40),dict(trace[1],source="zh"),trace[2],
+              dict(trace[3],local=True),*trace[4:7],dict(ev="hold_dispatch",t=620),trace[7]]
+    measured=trial.hold_report(enriched)
+    assert measured["local_final"] and measured["voice_to_preview_ms"]==60
+    assert measured["release_to_request_ms"]==300 and measured["release_to_dispatch_ms"]==420
+    assert measured["preview_source"]=="zh" and not measured["direct_app"]
     inert = dict(trace[-1],to=None,t=655)
     assert trial.hold_report(trace[:-1]+[inert])["release_to_first_change_ms"] is None
     assert trial.hold_report(trace[:-1]+[inert,trace[-1]])["release_to_first_change_ms"] == 500

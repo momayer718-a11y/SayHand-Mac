@@ -2,11 +2,278 @@
 //! streaming transcriber, and the same agent that submits executor jobs.
 //! No system event tap, real screen, live microphone, or model key is used.
 use super::*;
+use crate::mac::speech::{Decoder, Words};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::AtomicUsize;
 use tokio_tungstenite::tungstenite::Message;
 
 const ORDERS: [&str; 3] = ["打开日历", "切到周视图", "查看周三下午"];
+
+fn decoded(id: u64, decoder: Decoder, text: &str, complete: bool) -> Ev {
+    Ev::LocalSpeech(
+        id,
+        Words {
+            decoder,
+            text: text.to_owned(),
+            complete,
+        },
+    )
+}
+
+fn pair(r: &mut Rig, id: u64, text: &str) {
+    for d in [Decoder::Bilingual, Decoder::Mandarin] {
+        r.a.on(decoded(id, d, text, true));
+    }
+}
+
+async fn say(r: &mut Rig, words: &str) -> u64 {
+    let id = r.press();
+    r.a.on(Ev::PressAudio(id, AudioEv::Level(0.2)));
+    r.a.on(decoded(id, Decoder::Mandarin, words, false));
+    tokio::time::sleep(Duration::from_millis(420)).await;
+    assert_eq!(r.a.press_preview(id), Some(words));
+    r.a.on(Ev::Guard(GuardEv::Talk(false)));
+    id
+}
+
+#[tokio::test]
+async fn mac_fast_hold_waits_for_release_both_finals_and_only_runs_once() {
+    let mut r = held_in_pieces("fast-release");
+    let id = r.press();
+    r.a.on(Ev::PressAudio(id, AudioEv::Level(0.2)));
+    r.a.on(decoded(id, Decoder::Mandarin, "打开日历", false));
+    r.a.on(decoded(id, Decoder::Bilingual, "打开", false));
+    r.a.on(Ev::SoFar(id, "打开".into()));
+    assert_eq!(r.a.press_preview(id), Some("打开日历"));
+    pair(&mut r, id, "打开日历");
+    assert!(r.presses().is_empty() && r.a.task.heard.is_empty());
+    tokio::time::sleep(Duration::from_millis(420)).await;
+    r.a.on(Ev::Guard(GuardEv::Talk(false)));
+    for _ in 0..2 {
+        r.a.on(decoded(id, Decoder::Mandarin, "打开日历", true));
+    }
+    assert!(r.presses().is_empty() && r.a.task.heard.is_empty());
+    r.a.on(decoded(id, Decoder::Bilingual, "打开日历", true));
+    assert_eq!(r.presses(), [r#"open_app("com.apple.iCal")"#]);
+    r.hands_done(true);
+    r.written_down(id, Ok("重复提交"));
+    pair(&mut r, id, "打开计算器");
+    assert!(r.presses().is_empty() && r.a.task.finished.is_some());
+    assert_eq!(r.a.task.heard, "打开日历");
+    assert_eq!(r.written().matches("\"hold_submitted\"").count(), 1);
+    assert!(
+        r.whys().is_empty(),
+        "verified launch needs no model request"
+    );
+}
+
+#[tokio::test]
+async fn mac_fast_hold_has_no_authority_over_confirmations() {
+    let mut r = held_in_pieces("fast-consent");
+    r.a.cfg.session.confirm_each = true;
+    let id = say(&mut r, "请打开计算器").await;
+    pair(&mut r, id, "请打开计算器");
+    assert!(r.presses().is_empty() && r.a.confirm.is_some());
+    let next = say(&mut r, "确认").await;
+    pair(&mut r, next, "确认");
+    assert!(r.presses().is_empty() && r.a.confirm.is_some());
+    r.written_down(next, Ok("不确认"));
+    assert!(r.presses().is_empty());
+}
+
+#[tokio::test]
+async fn mac_fast_hold_disagreement_and_conflicting_remote_wait_for_provider() {
+    let mut r = held_in_pieces("fast-disagree");
+    let id = say(&mut r, "打开日历").await;
+    r.a.on(decoded(id, Decoder::Bilingual, "打开日历", true));
+    r.a.on(decoded(id, Decoder::Mandarin, "打开日记", true));
+    assert_eq!(state(&r).phase, "finalizing");
+    r.written_down(id, Ok("打开日历然后切到周视图"));
+    assert!(r.presses().is_empty());
+    assert_eq!(r.whys(), ["speech"]);
+    assert_eq!(r.a.task.heard, "打开日历然后切到周视图");
+    let mut r = held_in_pieces("fast-conflict");
+    let id = say(&mut r, "打开日历").await;
+    r.a.on(Ev::SoFar(id, "不要打开日历".to_owned()));
+    pair(&mut r, id, "打开日历");
+    assert!(r.a.task.heard.is_empty() && r.presses().is_empty());
+    r.written_down(id, Ok("停止"));
+    assert!(r.presses().is_empty());
+}
+
+#[tokio::test]
+async fn mac_fast_hold_queues_each_new_press_during_a_direct_action() {
+    let mut r = held_in_pieces("fast-queue");
+    let id = say(&mut r, "打开日历").await;
+    pair(&mut r, id, "打开日历");
+    assert_eq!(r.presses(), [r#"open_app("com.apple.iCal")"#]);
+    let second = say(&mut r, "打开计算器").await;
+    pair(&mut r, second, "打开计算器");
+    let third = say(&mut r, "点击搜索按钮").await;
+    pair(&mut r, third, "点击搜索按钮");
+    assert_eq!(state(&r).queued, 2);
+    assert!(r.presses().is_empty());
+    r.hands_done(true);
+    r.a.on_tick();
+    assert_eq!(r.presses(), [r#"open_app("com.apple.calculator")"#]);
+    assert_eq!(state(&r).queued, 1);
+    r.hands_done(true);
+    r.a.on_tick();
+    assert_eq!(r.a.task.heard, "打开日历\n打开计算器\n点击搜索按钮");
+    assert_eq!(r.whys(), ["speech"]);
+    assert_eq!(r.written().matches("\"hold_submitted\"").count(), 3);
+    if crate::mac::speech::Pool::bundled().is_some() {
+        exercise_packaged_recognizers().await;
+    }
+}
+
+// Optional extension of the deterministic FIFO test. A full build supplies
+// its already-verified bundle through SAYHAND_TEST_BUNDLE. Use the physical
+// right-Option edge decoder, real time WAV playback, and the signed workers.
+// Never install a system keyboard hook, record audio, or post real actions.
+async fn exercise_packaged_recognizers() {
+    let phrases = ["打开日历", "打开计算器", "点击右上角的搜索按钮"];
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", server.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((s, _)) = server.accept().await {
+            tokio::spawn(async move {
+                if let Ok(mut ws) = tokio_tungstenite::accept_async(s).await {
+                    // The cloud never supplies a word in this test.
+                    while let Some(Ok(_)) = ws.next().await {}
+                }
+            });
+        }
+    });
+    let to = Transcribe {
+        streaming_model: "local".into(),
+        ..service::to(Api::OpenAi, &url)
+    };
+    let mut r = held(
+        "option-local-asr",
+        Some(Transcriber::new(to, Key::fake("local")).unwrap()),
+    );
+    let mut paths = Vec::new();
+    for (n, phrase) in phrases.iter().enumerate() {
+        let path = r.dir.join(format!("voice{n}.wav"));
+        assert!(
+            std::process::Command::new("/usr/bin/say")
+                .args([
+                    "-v",
+                    "Tingting",
+                    "-r",
+                    "200",
+                    "--file-format=WAVE",
+                    "--data-format=LEI16@24000",
+                    "-o"
+                ])
+                .arg(&path)
+                .arg(phrase)
+                .status()
+                .unwrap()
+                .success()
+        );
+        paths.push(path);
+    }
+    r.a.feedback.captions =
+        crate::mac::speech::Pool::load(r.a.tx.clone(), r.a.log.clone(), true).await;
+    let edges = crate::input_hook::right_option_edges(3);
+    for (n, pair) in edges.chunks_exact(2).enumerate() {
+        r.a.opts.source = Source::Wav(paths[n].clone());
+        r.a.on(Ev::Guard(pair[0].clone()));
+        let id = state(&r).id;
+        let start = Instant::now();
+        let mut first = None;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let e = r._ev.recv().await.unwrap();
+                if matches!(e, Ev::PressAudio(i, AudioEv::Ended) if i == id) {
+                    break;
+                }
+                if matches!(
+                    e,
+                    Ev::PressAudio(..) | Ev::Written(..) | Ev::SoFar(..) | Ev::LocalSpeech(..)
+                ) {
+                    r.a.on(e);
+                    if first.is_none() && r.a.press_preview(id).is_some_and(|s| !s.is_empty()) {
+                        first = Some(start.elapsed());
+                    }
+                }
+            }
+        })
+        .await
+        .expect("WAV did not finish");
+        assert!(first.is_some() && r.a.holding(id) && r.presses().is_empty());
+        assert_eq!(state(&r).phase, "holding");
+        if n > 0 {
+            assert!(r.a.acting.is_some());
+        }
+        let up = Instant::now();
+        r.a.on(Ev::Guard(pair[1].clone()));
+        until(&mut r, "on-device final", |r| {
+            if n == 0 {
+                r.a.acting.is_some()
+            } else {
+                state(r).queued == n
+            }
+        })
+        .await;
+        println!(
+            "PACKAGED_OPTION {} first_ms={} release_to_ready_ms={} queued={}",
+            n + 1,
+            first.unwrap().as_millis(),
+            up.elapsed().as_millis(),
+            state(&r).queued
+        );
+        if n == 0 {
+            assert_eq!(r.presses(), [r#"open_app("com.apple.iCal")"#]);
+        }
+    }
+    assert_eq!(r.a.task.heard, phrases[0]);
+    r.hands_done(true);
+    r.a.on_tick();
+    assert_eq!(r.presses(), [r#"open_app("com.apple.calculator")"#]);
+    r.hands_done(true);
+    r.a.on_tick();
+    assert_eq!(r.a.task.heard, phrases.join("\n"));
+    assert_eq!(r.whys(), ["speech"]);
+    assert_eq!(r.written().matches("\"hold_submitted\"").count(), 3);
+    println!("PACKAGED_OPTION_OK");
+}
+
+#[tokio::test]
+async fn mac_fast_hold_full_caption_does_not_authorize_an_uncertain_action() {
+    let mut r = held_in_pieces("caption-only");
+    let id = say(&mut r, "点击").await;
+    pair(&mut r, id, "点击发送");
+    assert_eq!(state(&r).phase, "finalizing");
+    assert_eq!(r.a.press_preview(id), Some("点击发送"));
+    assert!(r.a.task.heard.is_empty() && r.presses().is_empty());
+    r.written_down(id, Ok("停止"));
+    assert!(r.presses().is_empty());
+}
+
+#[tokio::test]
+async fn mac_fast_hold_excludes_corrections_sensitive_actions_and_canceled_speech() {
+    let mut r = held_in_pieces("fast-cancel");
+    let id = say(&mut r, "打开日历").await;
+    r.a.cancel_presses("test");
+    pair(&mut r, id, "打开日历");
+    assert!(r.a.task.heard.is_empty() && r.presses().is_empty());
+    for s in [
+        "点击发送",
+        "打开日历算了改成计算器",
+        "选择周二改成周五",
+        "点击付款",
+        "确认",
+        "不要打开日历",
+    ] {
+        let id = say(&mut r, s).await;
+        pair(&mut r, id, s);
+        assert!(r.a.task.heard.is_empty() && r.presses().is_empty());
+        r.a.cancel_presses("test");
+    }
+}
 
 /// Hold the first commit until the second has finished. A worker that
 /// serializes recognition behind execution or a previous commit deadlocks.
@@ -64,7 +331,11 @@ async fn until(r: &mut Rig, what: &str, ready: impl Fn(&Rig) -> bool) {
             // is posted to macOS, even when a click is dispatched.
             if matches!(
                 e,
-                Ev::PressAudio(..) | Ev::Audio(_) | Ev::SoFar(..) | Ev::Written(..)
+                Ev::PressAudio(..)
+                    | Ev::Audio(_)
+                    | Ev::SoFar(..)
+                    | Ev::Written(..)
+                    | Ev::LocalSpeech(..)
             ) {
                 r.a.on(e);
             }

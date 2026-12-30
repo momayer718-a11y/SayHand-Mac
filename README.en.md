@@ -19,6 +19,10 @@ Open the waveform icon in the menu bar and choose **Offline practice** to explor
 
 Close SayHand's settings, permissions and controls windows before using the hotkey. Hold **Right Option** and watch the first line for captions. Release to finish recording. The current command waits for both key release and the final transcript. Very short phrases can appear after release. Some transcription services provide text only after a pause.
 
+Build 18 can show local captions while you speak. With Chinese or automatic language detection enabled, common commands can be submitted on release when two bundled recognizers agree on the full sentence. Conflicts, corrections and pending approvals wait for the configured service. Tasks that need a visual target still depend on the vision model. Audio may still reach the selected provider and incur charges. Turn off **Faster push to talk** in the controls window to use provider transcription alone.
+
+For a full build, run `python3 -B scripts/local_speech.py --download` with Python 3.11 or newer, then set `SAYHAND_LOCAL_SPEECH=1` when packaging and verifying the app. See the [build instructions](README-macOS.md#构建) and [timing checks](docs/macOS-verification.md#本机字幕与松键耗时).
+
 Hold the key again to dictate the next command while the second line shows the current action. Ordinary requests run in order. A queued count shows how many are transcribed and waiting. “Submitted” means the engine has received the command. Right-click the bubble to hide captions. Double Escape stops work and clears the queue. Taking over the keyboard or mouse, closing the session or encountering a confirmation prompt discards outstanding speech. Press again to answer a new prompt.
 
 OpenAI streaming users can try `streaming_delay = "minimal"` in the `[transcribe.openai]` section of `settings.toml` for earlier captions. Return to the default `"low"` if accuracy drops.

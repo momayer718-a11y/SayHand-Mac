@@ -305,7 +305,7 @@ impl Budget {
     }
 }
 section!(Screen { stop_button: bool = true, fps: u32 = 30, jpeg_quality: u8 = 85, quiet_ms: u64 = 150, first_change_ms: u64 = 350, max_settle_ms: u64 = 1500 });
-section!(Session { confirm_each: bool = false, ask_first: bool = true, away_s: u64 = 1800, task_clear_s: u64 = 45, go_on_s: f64 = 3.0, wait_screen_s: u64 = 600 });
+section!(Session { confirm_each: bool = false, fast_hold: bool = true, ask_first: bool = true, away_s: u64 = 1800, task_clear_s: u64 = 45, go_on_s: f64 = 3.0, wait_screen_s: u64 = 600 });
 section!(Log { dir: String = "logs".into(), text: bool = false, thoughts: bool = false, keep_days: u64 = 14, max_total_mb: u64 = 200 });
 
 #[derive(Clone, Debug, Default, Deserialize)]

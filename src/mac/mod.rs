@@ -5,6 +5,7 @@ pub mod endpoints;
 pub mod model_check;
 pub mod practice;
 pub mod shortcuts;
+pub(crate) mod speech;
 pub mod storage;
 pub(crate) mod timing;
 use crate::{

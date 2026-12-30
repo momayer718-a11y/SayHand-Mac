@@ -32,6 +32,20 @@ cp macos/Info.plist "$app/Contents/"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
 cp assets/ball.png LICENSE "$resources/"
 SAYHAND_TARGET=aarch64-apple-darwin python3 tools/third_party.py "$resources/ThirdPartyLicenses.txt"
+# Offline by default. Explicitly prepare verified model inputs before a full build.
+speech="${SAYHAND_LOCAL_SPEECH:-auto}"
+if [[ "$speech" == 1 || ( "$speech" == auto && -f .build/speech-assets/sherpa.h ) ]]; then
+    python3 -B scripts/local_speech.py --build "$app"
+    subopts=(--force --sign "$identity" --options runtime)
+    if [[ "$identity" != "-" ]]; then subopts+=(--timestamp); fi
+    codesign "${subopts[@]}" "$mac/sayhand-speech"
+    codesign --verify --strict "$mac/sayhand-speech"
+    lipo "$mac/sayhand-speech" -verify_arch arm64
+    python3 -B scripts/local_speech.py --probe "$app"
+elif [[ "$speech" != 0 && "$speech" != auto ]]; then
+    echo "Invalid SAYHAND_LOCAL_SPEECH value" >&2
+    exit 1
+fi
 # Use the complete upstream icon (ball and pointer) at its largest resolution.
 sips -s format png assets/icon.ico --out "$work/Icon.png" >/dev/null
 for size in 16 32 128 256 512; do

@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
@@ -34,6 +35,14 @@ struct Order {
     sound: mpsc::UnboundedReceiver<Vec<i16>>,
     so_far: Box<dyn Fn(String) + Send + Sync>,
     done: oneshot::Sender<Result<Said>>,
+    #[cfg(target_os = "macos")]
+    lane: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+#[derive(Default)]
+struct Delivery {
+    committed: AtomicBool,
+    abandoned: AtomicBool,
 }
 
 /// What was said, and what is worth knowing about how it was written down.
@@ -57,7 +66,7 @@ pub struct Along {
 
 #[cfg(target_os = "macos")]
 struct Overlap {
-    primary: tokio::sync::Semaphore,
+    primary: std::sync::Arc<tokio::sync::Semaphore>,
     spare: std::sync::OnceLock<mpsc::UnboundedSender<Option<Order>>>,
     worker: Worker,
 }
@@ -67,7 +76,7 @@ impl Along {
         let (orders, rx) = mpsc::unbounded_channel();
         let worker = Worker { to, key, ledger };
         #[cfg(target_os = "macos")]
-        let overlap = Overlap { primary: tokio::sync::Semaphore::new(1), spare: Default::default(), worker: worker.clone() };
+        let overlap = Overlap { primary: std::sync::Arc::new(tokio::sync::Semaphore::new(1)), spare: Default::default(), worker: worker.clone() };
         tokio::spawn(worker.run(rx));
         Self { orders, #[cfg(target_os = "macos")] overlap }
     }
@@ -83,9 +92,9 @@ impl Along {
         #[cfg(not(target_os = "macos"))]
         let orders = &self.orders;
         #[cfg(target_os = "macos")]
-        let _primary = self.overlap.primary.try_acquire().ok();
+        let lane = self.overlap.primary.clone().try_acquire_owned().ok();
         #[cfg(target_os = "macos")]
-        let orders = if _primary.is_some() {
+        let orders = if lane.is_some() {
             &self.orders
         } else {
             self.overlap.spare.get_or_init(|| {
@@ -94,7 +103,10 @@ impl Along {
                 tx
             })
         };
-        let _ = orders.send(Some(Order { sound, so_far: Box::new(so_far), done }));
+        let _ = orders.send(Some(Order { sound, so_far: Box::new(so_far), done,
+            #[cfg(target_os = "macos")]
+            lane,
+        }));
         said.await.context("转写已停止")?
     }
 }
@@ -127,25 +139,45 @@ impl Worker {
                 }
             };
             last = Some(Instant::now());
-            let Some(Order { mut sound, so_far, mut done }) = order else {
+            let Some(Order { mut sound, so_far, mut done,
+                #[cfg(target_os = "macos")]
+                lane: _lane,
+            }) = order else {
                 if line.is_none() {
                     line = self.connect().await.ok();
                 }
                 continue;
             };
             let (mut heard, mut seconds, kept) = (vec![], 0.0, line.is_some());
-            let said = tokio::select! {
-                r = async {
-                    let r = self.serve(&mut line, &mut sound, &mut heard, &mut seconds, &so_far).await;
-                    if r.is_ok() || !kept {
+            let delivery = Delivery::default();
+            let said = {
+                let request = async {
+                    let r = self.serve(&mut line, &mut sound, &mut heard, &mut seconds, &so_far, &delivery).await;
+                    if r.is_ok() || !kept || delivery.abandoned.load(Ordering::Relaxed) {
                         return r;
                     }
                     // it had been there for a while, and may have been dead all the time
                     line = None;
-                    self.serve(&mut line, &mut sound, &mut heard, &mut seconds, &so_far).await
-                } => Some(r),
-                // stopped in the meantime
-                _ = done.closed() => None,
+                    delivery.committed.store(false, Ordering::Relaxed);
+                    self.serve(&mut line, &mut sound, &mut heard, &mut seconds, &so_far, &delivery).await
+                };
+                tokio::pin!(request);
+                tokio::select! {
+                    r = &mut request => Some(r),
+                    _ = done.closed() => {
+                        // An on-device result can win after all audio was
+                        // committed. Drain that reply without callbacks or
+                        // retries. Keep the warm socket and route a simultaneous
+                        // second press to the other lane. An unfinished
+                        // recording is still canceled immediately.
+                        delivery.abandoned.store(true, Ordering::Relaxed);
+                        if cfg!(target_os = "macos") && delivery.committed.load(Ordering::Relaxed) {
+                            tokio::time::timeout(Duration::from_millis(1500), request).await.ok()
+                        } else {
+                            None
+                        }
+                    }
+                }
             };
             if seconds > 0.0 {
                 self.ledger.charge("transcribe", seconds / 3600.0 * self.to.streaming_usd_per_hour, json!({"model": self.to.streaming_model, "seconds": seconds}));
@@ -177,12 +209,16 @@ impl Worker {
         let mut req = at(&self.to.url, "realtime?intent=transcription").replacen("http", "ws", 1).into_client_request()?;
         req.headers_mut().insert("Authorization", self.key.bearer());
         let (mut ws, _) = tokio::time::timeout(CONNECT, crate::proxy::connect(req)).await.context("连接超时")?.context("连接失败")?;
+        // Do not hold the small commit packet behind the final audio frame
+        // while waiting for an ACK. Works through the configured tunnel too.
+        #[cfg(target_os = "macos")]
+        let _ = ws.get_ref().get_ref().set_nodelay(true);
         ws.send(Message::text(self.session().to_string())).await?;
         Ok(ws)
     }
 
     /// `heard`: all of it so far, for the case that it has to be told once more over another connection. `seconds`: what has to be paid for.
-    async fn serve(&self, line: &mut Option<Socket>, sound: &mut mpsc::UnboundedReceiver<Vec<i16>>, heard: &mut Vec<i16>, seconds: &mut f64, so_far: &(dyn Fn(String) + Send + Sync)) -> Result<Said> {
+    async fn serve(&self, line: &mut Option<Socket>, sound: &mut mpsc::UnboundedReceiver<Vec<i16>>, heard: &mut Vec<i16>, seconds: &mut f64, so_far: &(dyn Fn(String) + Send + Sync), delivery: &Delivery) -> Result<Said> {
         if line.is_none() {
             *line = Some(self.connect().await?);
         }
@@ -211,6 +247,7 @@ impl Worker {
                 }
                 ws.send(Message::text(json!({"type": "input_audio_buffer.commit"}).to_string())).await?;
                 ended = Some(Instant::now());
+                delivery.committed.store(true, Ordering::Relaxed);
             }
             let e = tokio::select! {
                 c = sound.recv(), if open => {
@@ -226,7 +263,7 @@ impl Worker {
             match e["type"].as_str().unwrap_or("") {
                 "conversation.item.input_audio_transcription.delta" => {
                     words += e["delta"].as_str().unwrap_or("");
-                    if cfg!(target_os = "macos") || ended.is_none() {
+                    if !delivery.abandoned.load(Ordering::Relaxed) && (cfg!(target_os = "macos") || ended.is_none()) {
                         so_far(words.trim_start().into());
                     }
                 }
@@ -446,5 +483,58 @@ mod tests {
             assert!(tokio::time::timeout(Duration::from_millis(300), said).await.is_err());
         }
         assert_eq!(d.say(vec![speech(0.5)]).await.unwrap().text, "字。");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn mac_fast_hold_drains_only_a_committed_reply_and_reuses_its_socket() {
+        use std::sync::atomic::AtomicUsize;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let d = desk("drain", &format!("http://{}/v1", server.local_addr().unwrap()));
+        let (notify, mut commits) = mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let count = Arc::new(AtomicUsize::new(0));
+        let gate = release.clone();
+        tokio::spawn(async move {
+            for connection in 1.. {
+                let Ok((s, _)) = server.accept().await else { break };
+                let (notify, gate, count) = (notify.clone(), gate.clone(), count.clone());
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+                    while let Some(Ok(Message::Text(raw))) = ws.next().await {
+                        let e: Value = serde_json::from_str(&raw).unwrap();
+                        if e["type"] != "input_audio_buffer.commit" { continue; }
+                        let n = count.fetch_add(1, Ordering::SeqCst);
+                        notify.send((n, connection)).unwrap();
+                        if n == 0 { gate.notified().await; }
+                        for event in [
+                            json!({"type":"input_audio_buffer.committed", "item_id":n}),
+                            json!({"type":"conversation.item.input_audio_transcription.delta", "item_id":n, "delta":format!("{n}")}),
+                            json!({"type":"conversation.item.input_audio_transcription.completed", "item_id":n, "transcript":format!("{n}")}),
+                        ] {
+                            if ws.send(Message::text(event.to_string())).await.is_err() { return; }
+                        }
+                    }
+                });
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            {
+                let first = d.say(vec![speech(0.5)]);
+                tokio::pin!(first);
+                tokio::select! {
+                    _ = first => panic!("unexpected early provider response"),
+                    e = commits.recv() => assert_eq!(e, Some((0, 1))),
+                }
+            } // The local transcription won. The provider hasn't replied yet.
+            assert_eq!(d.say(vec![speech(0.5)]).await.unwrap().text, "1");
+            assert_eq!(commits.recv().await, Some((1, 2)));
+            release.notify_one();
+            // The primary lane is released only after old events are consumed.
+            drop(d.along.overlap.primary.acquire().await.unwrap());
+            assert_eq!(d.say(vec![speech(0.5)]).await.unwrap().text, "2");
+            assert_eq!(commits.recv().await, Some((2, 1)));
+            assert_eq!(*d.so_far.lock().unwrap(), ["1", "2"]);
+        }).await.expect("no blocked second press");
     }
 }

@@ -64,7 +64,11 @@ pub type Unwritten = Option<Arc<Vec<i16>>>;
 
 /// Record from now until the key is let go. None: it is not wanted any more. `along` gets every sound as it comes, and `over` says when no
 /// more words are to come than those that are there.
-async fn record(source: Source, on: impl Fn(AudioEv) + Send + 'static, mut let_go: oneshot::Receiver<()>, over: &AtomicBool, along: mpsc::UnboundedSender<Vec<i16>>) -> Option<Result<Vec<i16>, String>> {
+async fn record(
+    source: Source, on: impl Fn(AudioEv) + Send + 'static, mut let_go: oneshot::Receiver<()>,
+    over: &AtomicBool, along: mpsc::UnboundedSender<Vec<i16>>,
+    #[cfg(target_os = "macos")] mut local: crate::mac::speech::Feed,
+) -> Option<Result<Vec<i16>, String>> {
     let ((tx, mut rx), (open, mut opened)) = (mpsc::unbounded_channel(), oneshot::channel());
     // opening a microphone takes a moment, and nothing else should wait for it
     std::thread::spawn(move || drop(open.send(audio::start(&source, tx, on))));
@@ -77,6 +81,8 @@ async fn record(source: Source, on: impl Fn(AudioEv) + Send + 'static, mut let_g
                 Err(_) => return Some(Err(ui::t("无法打开麦克风", "Could not open the microphone").into())),
             },
             Some(c) = rx.recv() => {
+                #[cfg(target_os = "macos")]
+                local.push(&c);
                 sound.extend(&c);
                 let _ = along.send(c);
             }
@@ -89,8 +95,14 @@ async fn record(source: Source, on: impl Fn(AudioEv) + Send + 'static, mut let_g
                         rx.close();
                         drop(mic);
                         while let Ok(c) = rx.try_recv() {
+                            #[cfg(target_os = "macos")]
+                            local.push(&c);
                             sound.extend(&c);
                             let _ = along.send(c);
+                        }
+                        #[cfg(target_os = "macos")]
+                        if transcriber::speaks(&sound) {
+                            local.finish();
                         }
                         return Some(Ok(sound));
                     }
@@ -238,6 +250,8 @@ impl Agent {
         }
         let ((held, let_go), tx, so_far) = (oneshot::channel(), self.tx.clone(), self.tx.clone());
         let (source, ledger, log, by) = (self.opts.source.clone(), self.ledger.clone(), self.log.clone(), transcriber.clone());
+        #[cfg(target_os = "macos")]
+        let captions = self.feedback.captions.clone();
         self.write_down(transcriber, Some(held), move |id| async move {
             let ((to, sound), over) = (mpsc::unbounded_channel(), Arc::new(AtomicBool::new(false)));
             let so_far = move |t: String| if !t.is_empty() { drop(so_far.send(Ev::SoFar(id, t))) };
@@ -256,7 +270,10 @@ impl Agent {
                     }
                 }
             };
-            let recorded = record(source, move |e| drop(tx.send(Ev::PressAudio(id, e))), let_go, &over, to);
+            let recorded = record(source, move |e| drop(tx.send(Ev::PressAudio(id, e))), let_go, &over, to,
+                #[cfg(target_os = "macos")]
+                captions.begin(id),
+            );
             tokio::pin!(words, recorded);
             let (r, words) = tokio::select! {
                 r = &mut recorded => {
@@ -532,7 +549,10 @@ impl Agent {
             match t.words {
                 Some(Ok(words)) => {
                     say!("{}：{words}", if t.typed { "输入" } else { "语音" });
-                    self.on_said(&words, t.since, &t.passed);
+                    self.on_said(&words, t.since, &t.passed,
+                        #[cfg(target_os = "macos")]
+                        t.press.local,
+                    );
                 }
                 Some(Err(why)) => {
                     if !self.press_to_submit() {
@@ -607,7 +627,7 @@ impl Agent {
     }
 
     /// A whole sentence, meant for us. `since`: when the user began it. `passed`: how much of it the task knows already.
-    fn on_said(&mut self, words: &str, since: Instant, passed: &str) {
+    fn on_said(&mut self, words: &str, since: Instant, passed: &str, #[cfg(target_os = "macos")] local: bool) {
         let now = Instant::now();
         (self.last_voice, self.stopped) = (now, false);
         self.log.ev("said", json!({"text": self.log.private(words)}));
@@ -653,6 +673,10 @@ impl Agent {
             self.answer(false, "not confirmed: the user was saying something else when the question came up");
         }
         self.go_on_again();
+        #[cfg(target_os = "macos")]
+        if local && !answers && !unseen && !over && self.try_hold_app(words) {
+            return;
+        }
         self.ask_quick(false);
         if over {
             // whether the marks can go now is for the model to say

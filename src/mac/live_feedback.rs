@@ -4,6 +4,8 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Feedback {
+    pub(super) captions: crate::mac::speech::Pool,
+    pub(super) direct: Option<u64>,
     pub(super) cost: String,
     /// Only the masked tail is retained for the short acknowledgement.
     pub(super) submission: Option<(u64, Instant, String)>,
@@ -35,6 +37,7 @@ impl Feedback {
     }
 
     pub(super) fn reset_words(&mut self) {
+        self.direct = None;
         self.submission = None;
         self.preview = None;
         self.pending = None;

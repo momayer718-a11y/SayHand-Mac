@@ -179,6 +179,8 @@ pub enum Ev {
     Written(u64, Result<String, String>, Unwritten),
     /// What has been said so far; the key is still held.
     SoFar(u64, String),
+    #[cfg(target_os = "macos")]
+    LocalSpeech(u64, crate::mac::speech::Words),
     /// Whether so many bytes of that are enough to begin with.
     Clear(u64, usize, Result<bool, String>),
     /// Whether what was said into the open microphone is meant for us.
@@ -1083,6 +1085,8 @@ impl Agent {
     }
 
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Ev>) {
+        #[cfg(target_os = "macos")]
+        self.warm_captions().await;
         let t0 = Instant::now();
         let mut tick = tokio::time::interval(Duration::from_millis(40));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1171,11 +1175,17 @@ impl Agent {
             }
             Ev::Audio(e) => self.on_audio(e),
             Ev::PressAudio(id, e) => {
-                if self.holding(id) { self.on_audio(e) }
+                if self.holding(id) {
+                    #[cfg(target_os = "macos")]
+                    self.press_audio_status(id, &e);
+                    self.on_audio(e)
+                }
             }
             Ev::Track(n) => self.on_track(n),
             Ev::Written(id, words, left) => self.on_written(id, words, left),
             Ev::SoFar(id, words) => self.on_so_far(id, words),
+            #[cfg(target_os = "macos")]
+            Ev::LocalSpeech(id, words) => self.local_speech(id, words),
             Ev::Clear(id, len, clear) => self.on_clear(id, len, clear),
             Ev::Meant(m) => self.on_meant(m),
             Ev::Wishes(w) => self.on_wishes(w),
@@ -1791,6 +1801,12 @@ impl Agent {
         }
         self.task.spoken_to();
         (self.task.addressed, self.stopped) = (addressed, false);
+        self.dispatch_open_app(name, frame, now, "live");
+    }
+
+    // An unambiguous app launch still uses the normal generation-bound
+    // executor, foreground checks and any configured local approvals.
+    fn dispatch_open_app(&mut self, name: String, frame: Arc<Frame>, now: Instant, tier: &str) -> u64 {
         let (id, spent) = (self.next_id(), self.ledger.model());
         self.task.begun.get_or_insert((now, spent));
         let known = Known { task: self.task.id, heard: self.task.heard.len(), steps: self.task.steps.len(), frame: frame.clone(), sharp: true, page: 0, back: false, think: false, open: self.task.open, awaits: false, clearing: false, preferences: self.preferences(), asked: now };
@@ -1798,7 +1814,8 @@ impl Agent {
         self.flights.insert(id, Flight::new(LIVE_APP, basis, known, true, None, self.generation.load(Ordering::SeqCst)));
         let size = (1920, 1080);
         self.on_model(id, size, ModelEv::Call { action: Action::OpenApp { name }, call: String::new(), target: None });
-        self.on_model(id, size, ModelEv::End { ms: 0, usage: json!({}), usd: 0.0, tier: "live".into(), calls: vec![(String::new(), "open_app".into())], tokens: 0, place: None });
+        self.on_model(id, size, ModelEv::End { ms: 0, usage: json!({}), usd: 0.0, tier: tier.into(), calls: vec![(String::new(), "open_app".into())], tokens: 0, place: None });
+        id
     }
 
     /// After the user has taken over, only new words go on with the task.
@@ -3447,7 +3464,13 @@ impl Agent {
             return
         }
         self.announce();
-        let _ = self.jobs.send(job);
+        let sent = self.jobs.send(job).is_ok();
+        #[cfg(target_os = "macos")]
+        if sent && self.press_to_submit() {
+            self.log.ev("hold_dispatch", json!({"flight":flight,"step":id}));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = sent;
     }
 
     fn on_executed(&mut self, o: Outcome) {
@@ -3539,6 +3562,16 @@ impl Agent {
             }
         }
         self.task.touched = Instant::now();
+        #[cfg(target_os = "macos")]
+        if self.feedback.direct.take_if(|flight| *flight == a.flight).is_some()
+            && going && a.queue.is_empty() && self.task.heard.len() == a.speech.0
+        {
+            // The executor already checked the launched PID was in front
+            // after settling. Do not bill a vision call or hold up the FIFO.
+            self.task.wait_anew();
+            self.finish();
+            return;
+        }
         match o.kind {
             Kind::Done { .. } => {
                 self.task.wait_anew();

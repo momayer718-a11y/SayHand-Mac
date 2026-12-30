@@ -90,19 +90,24 @@ final class ControlsWindow: NSObject, NSWindowDelegate {
         let current = (data["delay"] as? NSNumber)?.doubleValue ?? 0
         let delay = String(format: "%g", current > 0 ? current : 3.0)
         let days = max(0, (data["days"] as? NSNumber)?.intValue ?? 0)
-        check("confirm_each", tr("执行每个桌面动作前都由我确认", "Require approval for each desktop action"), 319)
+        check("fast_hold", tr("按键发言加速 · 本机实时字幕，双重识别一致时快速提交", "Faster push to talk · local captions and two-model checks"), 322)
+        if data["local_speech"] as? Bool == false {
+            toggles["fast_hold"]?.isEnabled = false
+            toggles["fast_hold"]?.title = tr("按键发言加速 · 当前版本未包含本机语音模型", "Faster push to talk · speech models not bundled")
+        }
+        check("confirm_each", tr("执行每个桌面动作前都由我确认", "Require approval for each desktop action"), 295)
         check(
-            "ask_first", tr("要求模型在发送、删除或支付前询问我", "Ask the model to check before sending, deleting or paying"), 288)
+            "ask_first", tr("要求模型在发送、删除或支付前询问我", "Ask the model to check before sending, deleting or paying"), 268)
         check(
             "resume",
             tr("我接管后，停手 " + delay + " 秒自动继续", "Resume " + delay + " s after I stop using the keyboard or mouse"),
-            257)
-        check("watch", tr("实时语音模式下持续传屏，可能增加费用", "Stream screen with live speech when supported (extra cost)"), 226)
+            241)
+        check("watch", tr("实时语音模式下持续传屏，可能增加费用", "Stream screen with live speech when supported (extra cost)"), 214)
         check(
             "film", tr("在内存保留最近约 20 秒的画面变化，供回看", "Keep about 20 seconds of screen changes in memory for replay"),
-            195)
+            187)
         let dayText = String(days > 0 ? days : 7)
-        check("history", tr("在本机保存任务记录 " + dayText + " 天", "Keep local task history for " + dayText + " days"), 164)
+        check("history", tr("在本机保存任务记录 " + dayText + " 天", "Keep local task history for " + dayText + " days"), 160)
         label(
             tr(
                 "会话中，相关画面、指令和语音可能发送给选定的服务。关闭持续传屏后，执行任务仍需按步发送截图。请提前移开敏感窗口。",

@@ -8,7 +8,7 @@
 
 | 版本 | 说明 |
 | --- | --- |
-| [`macos`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos) | 第 17 版，面向 Apple Silicon 和 macOS 14 及以上。按住右 Option 看字幕，松开提交，执行时可继续按住说下一条 |
+| [`macos`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos) | 第 18 版，面向 Apple Silicon 和 macOS 14 及以上。完整版按住右 Option 时可在本机出字幕，松开后快速提交常用指令，执行时可继续按住说下一条 |
 | [`macos-v0.2.0-build.14`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos-v0.2.0-build.14) | 第 14 版完整源码，基于上游 [`7a3c779`](https://github.com/Lenfaa/SayHand/commit/7a3c779adc402fa5731fdbd4f8d1de0f37a43a3b) |
 | [`main`](https://github.com/momayer718-a11y/SayHand-Mac/tree/main) | 保留创建 Fork 时的上游分支，方便比较原版和移植版 |
 
@@ -19,6 +19,8 @@
 3. 联网前，在「设置与账号」里配置自己的模型服务。在「控制与费用」里设置预算，开启逐步确认，先关闭接管后自动继续。
 4. 在应用内打开「系统权限」，按需授权屏幕录制、辅助功能、输入监控和麦克风。点「重新检查」。系统如果提示重新启动，请退出后再打开同一份应用。
 5. 关掉 SayHand 的设置和权限窗口，准备一份空白文档。按住右侧 Option 说「写下周三上午十点开会」，松开提交。操作过程中可以继续[按住说下一条](README-macOS.md#按住说话)。需要确认时，核对窗口和内容后再确认。
+
+「控制与费用」里的「按键发言加速」默认开启。两套本机模型对整句话识别一致且满足条件时，常用指令无需等远端转写。识别冲突、改口和需要确认的操作继续等原转写服务。需要找屏幕目标的指令还会等待视觉模型返回。[查看实测范围和耗时](docs/macOS-verification.md#本机字幕与松键耗时)。
 
 > [!WARNING]
 > 联网模式会把相应的指令、语音和画面发给所选服务商，可能产生费用。关闭持续传屏后，视觉操作仍可能上传截图。按键发言时，当前这句在松键并收到最终转写后才会提交。上一条操作可能仍在进行。请先移开敏感窗口，留意重复输入，遇到异常双按 Esc。

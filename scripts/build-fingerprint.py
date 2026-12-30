@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = ("Cargo.lock", "Cargo.toml", "build.rs", "LICENSE", ".cargo/config.toml",
          "testdata/sim/prices_down.png", "scripts/build-fingerprint.py", "scripts/mac_defaults.py",
          "scripts/native.sh", "scripts/env.sh", "scripts/release-env.sh",
-         "scripts/package.sh", "tools/third_party.py")
+         "scripts/package.sh", "scripts/local_speech.py", "tools/speech-assets.json", "tools/third_party.py")
 DIRS = ("src", "macos", "defaults", "assets", "tools/licenses/macos")
 
 

@@ -146,15 +146,45 @@ func installedApps() -> [InstalledApp] {
     }
     return apps
 }
+// Avoid walking every application directory on the timing-critical path.
+// These are exact system bundle IDs, with no resolver for arbitrary paths.
+// Verify both the location and the ID on this OS version before using it.
+private let builtInPaths = [
+        "com.apple.iCal": "Applications/Calendar.app",
+        "com.apple.calculator": "Applications/Calculator.app",
+        "com.apple.Notes": "Applications/Notes.app",
+        "com.apple.finder": "Library/CoreServices/Finder.app",
+        "com.apple.TextEdit": "Applications/TextEdit.app",
+        "com.apple.Preview": "Applications/Preview.app",
+        "com.apple.systempreferences": "Applications/System Settings.app",
+        "com.apple.reminders": "Applications/Reminders.app",
+        "com.apple.clock": "Applications/Clock.app",
+        "com.apple.weather": "Applications/Weather.app",
+        "com.apple.Maps": "Applications/Maps.app",
+]
+
+private func builtInApp(_ id: String, path: String) -> URL? {
+    let url = URL(fileURLWithPath: "/System/" + path, isDirectory: true).resolvingSymlinksInPath()
+    guard url.path.hasPrefix("/System/"), Bundle(url: url)?.bundleIdentifier == id else { return nil }
+    return url
+}
+
 @_cdecl("sh_open_app")
 func openApp(_ s: UnsafePointer<CChar>, _ generation: UInt64) -> Int32 {
     autoreleasepool {
         guard inputReady(), sh_authorized(generation) else { return 0 }
         let name = String(cString: s).trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = installedApps().filter {
-            $0.names.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame })
+        let target: URL
+        if let path = builtInPaths[name] {
+            guard let exact = builtInApp(name, path: path) else { return 0 }
+            target = exact
+        } else {
+            let matches = installedApps().filter {
+                $0.names.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame })
+            }
+            guard matches.count == 1 else { return matches.isEmpty ? 0 : -1 }
+            target = matches[0].url
         }
-        guard matches.count == 1 else { return matches.isEmpty ? 0 : -1 }
         let done = DispatchSemaphore(value: 0)
         final class OpenResult { var pid: Int32 = 0 }
         let result = OpenResult()
@@ -162,7 +192,7 @@ func openApp(_ s: UnsafePointer<CChar>, _ generation: UInt64) -> Int32 {
         config.activates = true
         config.addsToRecentItems = false
         guard inputReady(), sh_authorized(generation) else { return 0 }
-        NSWorkspace.shared.openApplication(at: matches[0].url, configuration: config) { app, _ in
+        NSWorkspace.shared.openApplication(at: target, configuration: config) { app, _ in
             result.pid = app?.processIdentifier ?? 0
             done.signal()
         }

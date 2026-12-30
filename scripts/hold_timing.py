@@ -20,11 +20,23 @@ def hold_report(events):
     early = any(e.get("ev") in {"said", "said_so_far", "ask", "call", "sim"} for e in events[:sent])
     # A click on an inert area is still an attempt, but doesn't change the
     # simulator. Never time the first state change from an unmatched action.
-    moves = [i for i in positions("sim") if events[i].get("to") is not None]
-    calls = positions("call")
+    moves = [i for i in positions("sim") if i > sent and events[i].get("to") is not None]
+    calls = [i for i in positions("call") if i > sent]
+    asks = [i for i in positions("ask") if i > sent]
+    voices = [i for i in positions("hold_voice") if down < i < up and events[i].get("id") == identifier]
+    dispatched = [i for i in positions("hold_dispatch") if i > sent]
+    checked = [i for i in positions("hold_checked") if up < i < sent and events[i].get("id") == identifier]
     report.update(
         one_release_one_submission=down < up < sent and not early and len(positions("said")) == 1,
         preview_while_held=bool(previews),
+        preview_source=events[previews[0]].get("source") if previews else None,
+        voice_to_preview_ms=events[previews[0]]["t"] - events[voices[0]]["t"] if previews and voices else None,
+        local_final=bool(events[sent].get("local")),
+        local_agreement=events[checked[0]]["agree"] if checked else None,
+        release_to_checked_ms=events[checked[0]]["t"] - events[up]["t"] if checked else None,
+        direct_app=bool(positions("hold_direct")),
+        release_to_request_ms=events[asks[0]]["t"] - events[up]["t"] if asks else None,
+        release_to_dispatch_ms=events[dispatched[0]]["t"] - events[up]["t"] if dispatched else None,
         first_partial_ms=events[partials[0]]["t"] - events[down]["t"] if partials else None,
         first_preview_ms=events[previews[0]]["t"] - events[down]["t"] if previews else None,
         held_ms=events[up]["t"] - events[down]["t"],

@@ -39,6 +39,7 @@ pub struct Controls {
     pub daily: f64,
     pub total: f64,
     pub confirm_each: bool,
+    pub fast_hold: bool,
     pub ask_first: bool,
     pub watch: bool,
     pub film: bool,
@@ -51,6 +52,7 @@ impl Controls {
             daily: c.budget.daily_usd,
             total: c.budget.total_usd,
             confirm_each: c.session.confirm_each,
+            fast_hold: c.session.fast_hold,
             ask_first: c.session.ask_first,
             watch: c.live.watch,
             film: c.model.film,
@@ -64,6 +66,7 @@ impl Controls {
         let (total, today) = Ledger::amounts(&path);
         Ok(
             json!({"fields":Self::from(&cfg),"today":today,"all":total,"provider":cfg.provider.name,"model":cfg.provider.model,
+                  "local_speech":crate::mac::speech::Pool::bundled().is_some(),
                   "speech":cfg.provider.live,"hold":crate::keys::pretty(&cfg.hotkeys.talk),"delay":cfg.session.go_on_s,"days":cfg.memory.keep_days}),
         )
     }
@@ -96,6 +99,7 @@ impl Controls {
         let values = [
             ("session", "ask_first", self.ask_first.to_string()),
             ("session", "confirm_each", self.confirm_each.to_string()),
+            ("session", "fast_hold", self.fast_hold.to_string()),
             ("session", "go_on_s", delay.to_string()),
             ("model", "film", self.film.to_string()),
             ("live", "watch", self.watch.to_string()),
@@ -122,6 +126,8 @@ mod tests {
         let old = Config::load(&a.0.settings(), None, None).unwrap();
         let mut c = Controls::from(&old);
         assert!(!c.watch && c.ask_first);
+        assert!(c.fast_hold);
+        c.fast_hold = false;
         c.daily = 1.25;
         c.total = 3.0;
         c.confirm_each = true;

@@ -271,7 +271,7 @@ enum UITest {
             ui.controls.show([
                 "model": "Offline Test", "hold": tr("右 Option", "Right Option"),
                 "fields": [
-                    "daily": 2.5, "total": 5.0, "confirm_each": true, "ask_first": true, "film": true,
+                    "daily": 2.5, "total": 5.0, "fast_hold": true, "confirm_each": true, "ask_first": true, "film": true,
                     "resume": true, "history": true,
                 ] as Payload,
             ])

@@ -23,6 +23,15 @@ for app in dist/SayHand.app "$mount/SayHand.app"; do
     codesign --verify --deep --strict --verbose=2 "$app"
     codesign -dvv "$app" 2>&1 | grep -E 'Identifier=|Signature=|flags=|Runtime Version'
     exe="$app/Contents/MacOS/sayhand"
+    speech="$app/Contents/MacOS/sayhand-speech"
+    if [[ -f "$speech" ]]; then
+        codesign --verify --strict "$speech"
+        lipo "$speech" -verify_arch arm64
+        python3 -B scripts/local_speech.py --probe "$app"
+    elif [[ "${SAYHAND_LOCAL_SPEECH:-auto}" == 1 ]]; then
+        echo "Missing local speech worker" >&2
+        exit 1
+    fi
     lipo "$exe" -verify_arch arm64
     xcrun vtool -show-build "$exe" | grep -E 'minos 14\.0'
     python3 - "$app" <<'PY'

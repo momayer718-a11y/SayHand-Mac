@@ -30,7 +30,7 @@ for f in base.rglob("*"):
         if "prompts" not in f.parts and a in ("ctrl+","ctrl+end","win+r","alt+f4"): continue
         s=s.replace(a,b)
     if f.name=="settings.toml":
-        s=s.replace('[session]', '[session]\nconfirm_each = false              # ask locally before each desktop action on macOS')
+        s=s.replace('[session]', '[session]\nfast_hold = true                  # local captions and dual-verified push-to-talk when bundled\nconfirm_each = false              # ask locally before each desktop action on macOS')
         s=s.replace('ctrl+alt, ctrl+win, alt+shift','ctrl+option, ctrl+cmd, option+shift')
         s=s.replace('talk    = "f8"','talk    = "right_alt"').replace('toggle  = "ctrl+alt+shift+f9"', 'toggle  = "ctrl+option+cmd+s"').replace('confirm = "ctrl+alt+shift+enter"', 'confirm = "ctrl+option+cmd+enter"')
         s=s.replace('log directory beside','log directory near').replace('relative to this file','default: ~/Library/Logs/SayHand, custom paths relative to settings.toml')

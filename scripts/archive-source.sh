@@ -10,7 +10,7 @@ export GIT_INDEX_FILE="$stage/git.index"
 cmp dist/build-inputs.sha256 <(python3 -B scripts/build-fingerprint.py)
 git read-tree HEAD
 git add --update -- .
-git add -- README-macOS.md docs/macOS-*.md macos scripts src/mac tools/licenses/macos testdata/mac
+git add -- README-macOS.md docs/macOS-*.md macos scripts src/mac tools/licenses/macos tools/speech-assets.json testdata/mac
 git diff --cached --check -- . ':!tools/licenses/macos'
 tree="$(git write-tree)"
 sha="$(git rev-parse HEAD)"
@@ -26,7 +26,8 @@ with zipfile.ZipFile(dest) as z:
     expected=set(subprocess.check_output(["git","ls-files","-z"]).decode().strip("\0").split("\0"))
     assert files == expected, sorted(files ^ expected)
     assert {"Cargo.toml","Cargo.lock","LICENSE","README-macOS.md","macos/Bridge.h",
-            "scripts/package.sh","scripts/install.py","src/mac/mod.rs","testdata/mac/index.html"} <= files
+            "scripts/package.sh","scripts/install.py","src/mac/mod.rs","testdata/mac/index.html",
+            "macos/SpeechWorker.cpp","src/mac/speech.rs","tools/speech-assets.json","scripts/local_speech.py"} <= files
     for n in sorted(files):
         p=PurePosixPath(n)
         assert not p.is_absolute() and ".." not in p.parts and all(d not in
