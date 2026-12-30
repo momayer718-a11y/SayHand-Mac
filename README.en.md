@@ -1,8 +1,19 @@
-# SayHand
+# SayHand for Mac
 
-> **macOS branch** · [Mac setup and usage](README-macOS.md) · [Validation](docs/macOS-verification.md). The original Windows guide follows below.
+Use voice to operate your Mac or ask SayHand to point out a control on screen. Hold **Right Option** to speak. Press **Esc twice** for an emergency stop.
 
-[中文](README.md) | **English**
+[中文](README.md) · [Mac build and setup guide in Chinese](README-macOS.md) · [Validation notes](docs/macOS-verification.md) · [MIT](LICENSE)
+
+This is an independent Apple Silicon port of [Lenfaa/SayHand](https://github.com/Lenfaa/SayHand). The default branch is `macos`. [Build 14](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos-v0.2.0-build.14) uses upstream commit [`7a3c779`](https://github.com/Lenfaa/SayHand/commit/7a3c779adc402fa5731fdbd4f8d1de0f37a43a3b). The `main` branch preserves upstream history.
+
+The deployment target is macOS 14. Build 14 was exercised on macOS 27.3. Local builds use an ad hoc signature and have not been notarized by Apple.
+
+Open the waveform icon in the menu bar and choose **Offline practice** to explore the app without a model account. Before enabling desktop control, check permissions inside the app, turn on per-action confirmation and set a budget. Try a blank document first.
+
+> [!WARNING]
+> Online sessions can send speech, commands and screenshots to your model provider and incur charges. Visual requests can include screenshots even when continuous video is off. Streaming can trigger an action before key release. Check the target and watch for repeated input.
+
+## Original Windows guide
 
 Operate a Windows PC by voice. You say what you want; a model looks at screenshots and uses the mouse and keyboard for you, or draws on the screen to show you how.
 

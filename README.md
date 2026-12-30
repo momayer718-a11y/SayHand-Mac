@@ -1,8 +1,31 @@
-# SayHand
+# SayHand for Mac
 
-> **Mac 移植分支**　[Mac 安装、账号与使用说明](README-macOS.md) · [验证记录](docs/macOS-verification.md)。下文保留原版 Windows 说明。
+用语音操作 Mac，或让 SayHand 在屏幕上画箭头、圈出下一步要点的位置。按住右侧 Option 说话，随时可以用鼠标和键盘接管。**连续按两次 Esc 可紧急停止。**
 
-**中文** | [English](README.en.md)
+[安装和使用](README-macOS.md) · [构建步骤](README-macOS.md#构建) · [31 类动作](docs/macOS-actions.md) · [验证范围](docs/macOS-verification.md) · [English](README.en.md) · [MIT](LICENSE)
+
+这是 [Lenfaa/SayHand](https://github.com/Lenfaa/SayHand) 的独立 macOS 移植。保留 Rust 执行引擎，用 Swift 和 AppKit 实现菜单栏、悬浮球和设置窗口，使用 ScreenCaptureKit 读取画面，用 macOS 钥匙串保护本地凭据。
+
+| 版本 | 说明 |
+| --- | --- |
+| [`macos`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos) | 默认开发分支，面向 Apple Silicon。部署目标为 macOS 14 及以上，当前在 macOS 27.3 上验证 |
+| [`macos-v0.2.0-build.14`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos-v0.2.0-build.14) | 第 14 版完整源码，基于上游 [`7a3c779`](https://github.com/Lenfaa/SayHand/commit/7a3c779adc402fa5731fdbd4f8d1de0f37a43a3b) |
+| [`main`](https://github.com/momayer718-a11y/SayHand-Mac/tree/main) | 保留创建 Fork 时的上游分支，方便比较原版和移植版 |
+
+## 在 Mac 上开始使用
+
+1. 按[构建与安装说明](README-macOS.md#构建)生成本地应用。当前提供源码，本地构建使用临时签名，尚未通过 Apple 公证。
+2. 打开 SayHand，从菜单栏的波形图标进入「离线演示」。练习只操作示例窗口，无需账号、录音或桌面控制权限。
+3. 联网前，在「设置与账号」里配置自己的模型服务。在「控制与费用」里设置预算，开启逐步确认，先关闭接管后自动继续。
+4. 在应用内打开「系统权限」，按需授权屏幕录制、辅助功能、输入监控和麦克风。点「重新检查」。系统如果提示重新启动，请退出后再打开同一份应用。
+5. 准备一份空白文档，开启会话，按住右侧 Option 说「写下周三上午十点开会」。核对窗口和内容后再确认。
+
+> [!WARNING]
+> 联网模式会把相应的指令、语音和画面发给所选服务商，可能产生费用。关闭持续传屏后，视觉操作仍可能上传截图。流式识别可能在松键前触发动作。请先移开敏感窗口，留意重复输入，遇到异常双按 Esc。
+
+## Windows 原版说明
+
+以下内容保留上游的 Windows 安装和使用方法。Mac 用户请使用上方的 [Mac 指南](README-macOS.md)。
 
 用语音操作 Windows 电脑。你说要做什么，模型看屏幕截图，替你操作鼠标和键盘，或者在屏幕上画出来教你做。
 
