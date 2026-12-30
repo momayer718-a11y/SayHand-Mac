@@ -22,6 +22,7 @@ from websockets.sync.server import serve
 from websockets.exceptions import ConnectionClosed
 
 from fixture_suite import COMMAND, Fixture, plan
+from hold_timing import hold_report
 from offline_run import TOKEN, ROOT
 
 AUDIO_KEY = "offline-audio-placeholder"
@@ -147,8 +148,8 @@ def run(case,exe,root,wav):
          tempfile.TemporaryDirectory(dir=root) as temp:
         visual.case="sim"
         visual.steps=plan("sim")
-        if case=="hold-partial":
-            visual.steps.insert(0,("wait",{"for":"user"}))
+        # Partial words are HUD-only. No speculative model request should
+        # consume an extra response before the user releases the key.
         visual.images=[]
         visual.heard=False
         visual.recordings=[]
@@ -230,6 +231,8 @@ dir="logs-test"
                     frames=peer.chunks,commits=peer.commits,replayed=peer.replayed,pcm_bytes=len(peer.audio),deltas=peer.deltas,decisions=peer.decisions,
                     moves=moves,vision_requests=len(visual.images),heard=visual.heard,errors=peer.error,
                     injected=peer.injected,ms=round(1000*(time.monotonic()-start)))
+        if case.startswith("hold"):
+            result["hold"]=hold_report(events)
         (root/(case+".json")).write_text(json.dumps(dict(result,events=events),ensure_ascii=False,indent=2))
         assert events and all(e.get("execute") is not True for e in events)
         assert peer.injected and not peer.error and peer.connections>=1,result
@@ -250,6 +253,9 @@ dir="logs-test"
                 assert peer.connections==2 and peer.drop and peer.replayed,result
             if case.startswith("hold"):
                 assert peer.commits==1,result
+                assert result["hold"]["one_release_one_submission"],result
+                assert result["hold"]["preview_while_held"],result
+                assert not any(e.get("ev")=="said_so_far" for e in events),result
             assert visual.heard and visual.finish.is_set() and moves==["browser"],result
             assert proc.returncode==0 and sum(visual.images)>0 and log.count("✓ 完成")==1,result
         return result

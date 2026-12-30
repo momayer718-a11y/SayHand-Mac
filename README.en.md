@@ -13,7 +13,15 @@ After an update, macOS may ask for Keychain access and desktop permissions again
 Open the waveform icon in the menu bar and choose **Offline practice** to explore the app without a model account. Before enabling desktop control, check permissions inside the app, turn on per-action confirmation and set a budget. Try a blank document first.
 
 > [!WARNING]
-> Online sessions can send speech, commands and screenshots to your model provider and incur charges. Visual requests can include screenshots even when continuous video is off. Streaming can trigger an action before key release. Check the target and watch for repeated input.
+> Online sessions can send speech, commands and screenshots to your model provider and incur charges. Visual requests can include screenshots even when continuous video is off. A previous action may still be running while you dictate another command. Check the target and watch for repeated input.
+
+## Hold to talk on Mac
+
+Close SayHand's settings, permissions and controls windows before using the hotkey. Hold **Right Option** and watch the first line for captions. Release to finish recording. The current command waits for both key release and the final transcript. Very short phrases can appear after release. Some transcription services provide text only after a pause.
+
+Hold the key again to dictate the next command while the second line shows the current action. Ordinary requests run in order. A queued count shows how many are transcribed and waiting. “Submitted” means the engine has received the command. Right-click the bubble to hide captions. Double Escape stops work and clears the queue. Taking over the keyboard or mouse, closing the session or encountering a confirmation prompt discards outstanding speech. Press again to answer a new prompt.
+
+OpenAI streaming users can try `streaming_delay = "minimal"` in the `[transcribe.openai]` section of `settings.toml` for earlier captions. Return to the default `"low"` if accuracy drops.
 
 ## Hands-free mode on Mac
 

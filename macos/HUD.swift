@@ -96,7 +96,7 @@ final class HUD: NSObject, NSTextFieldDelegate {
     let liveStrip = LiveStrip()
     private struct LiveLayout: Equatable {
         let screen: [Int]?
-        let stop, sharing, zh: Bool
+        let stop, sharing, zh, press: Bool
     }
     private var liveLayout: LiveLayout?
     private var wasLive = false
@@ -105,7 +105,8 @@ final class HUD: NSObject, NSTextFieldDelegate {
         UserDefaults.standard.set(!hideLiveText, forKey: "SayHand.hideLiveText")
         liveStrip.clearWords()
     }
-    var receivesVoice: Bool { !off && face["mic"] as? Bool == true && face["live"] as? Bool == true }
+    var press: Payload? { face["press"] as? Payload }
+    var receivesVoice: Bool { !off && (press != nil || (face["mic"] as? Bool == true && face["live"] as? Bool == true)) }
     private var editor: EditorPanel?
     private var previous: NSRunningApplication?
     private var ttl: Timer?
@@ -177,7 +178,7 @@ final class HUD: NSObject, NSTextFieldDelegate {
         if let error { title = error }
         if let question { title = question }
         if (off && gui) || (!gui && bar.isEmpty && tip.isEmpty)
-            || (hidden && !stop && !mic && question == nil && error == nil)
+            || (hidden && !stop && !mic && press == nil && question == nil && error == nil)
         {
             liveLayout = nil
             protectPanel("hud", nil)
@@ -188,7 +189,7 @@ final class HUD: NSObject, NSTextFieldDelegate {
         var layout: LiveLayout?
         if dual {
             liveStrip.work(face, bar: bar, note: tip)
-            layout = LiveLayout(screen: screenBounds, stop: stop, sharing: face["sharing"] as? Bool == true, zh: chineseUI)
+            layout = LiveLayout(screen: screenBounds, stop: stop, sharing: face["sharing"] as? Bool == true, zh: chineseUI, press: press != nil)
             if layout == liveLayout && win.isVisible { return }
         }
         liveLayout = nil

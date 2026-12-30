@@ -49,13 +49,27 @@ pub struct Said {
 /// The line to the model, for one sentence after another.
 pub struct Along {
     orders: mpsc::UnboundedSender<Option<Order>>,
+    // Reuse the warm connection normally. If its previous commit is
+    // outstanding, a second press can already receive streaming captions.
+    #[cfg(target_os = "macos")]
+    overlap: Overlap,
+}
+
+#[cfg(target_os = "macos")]
+struct Overlap {
+    primary: tokio::sync::Semaphore,
+    spare: std::sync::OnceLock<mpsc::UnboundedSender<Option<Order>>>,
+    worker: Worker,
 }
 
 impl Along {
     pub fn new(to: Transcribe, key: Key, ledger: Ledger) -> Self {
         let (orders, rx) = mpsc::unbounded_channel();
-        tokio::spawn(Worker { to, key, ledger }.run(rx));
-        Self { orders }
+        let worker = Worker { to, key, ledger };
+        #[cfg(target_os = "macos")]
+        let overlap = Overlap { primary: tokio::sync::Semaphore::new(1), spare: Default::default(), worker: worker.clone() };
+        tokio::spawn(worker.run(rx));
+        Self { orders, #[cfg(target_os = "macos")] overlap }
     }
 
     /// Open the connection ahead of the first word.
@@ -66,11 +80,26 @@ impl Along {
     /// `sound` ends when the key is let go. `so_far` gets all the words up to here whenever there are new ones.
     pub async fn write(&self, sound: mpsc::UnboundedReceiver<Vec<i16>>, so_far: impl Fn(String) + Send + Sync + 'static) -> Result<Said> {
         let (done, said) = oneshot::channel();
-        let _ = self.orders.send(Some(Order { sound, so_far: Box::new(so_far), done }));
+        #[cfg(not(target_os = "macos"))]
+        let orders = &self.orders;
+        #[cfg(target_os = "macos")]
+        let _primary = self.overlap.primary.try_acquire().ok();
+        #[cfg(target_os = "macos")]
+        let orders = if _primary.is_some() {
+            &self.orders
+        } else {
+            self.overlap.spare.get_or_init(|| {
+                let (tx, rx) = mpsc::unbounded_channel();
+                tokio::spawn(self.overlap.worker.clone().run(rx));
+                tx
+            })
+        };
+        let _ = orders.send(Some(Order { sound, so_far: Box::new(so_far), done }));
         said.await.context("转写已停止")?
     }
 }
 
+#[derive(Clone)]
 struct Worker {
     to: Transcribe,
     key: Key,
@@ -197,7 +226,7 @@ impl Worker {
             match e["type"].as_str().unwrap_or("") {
                 "conversation.item.input_audio_transcription.delta" => {
                     words += e["delta"].as_str().unwrap_or("");
-                    if ended.is_none() {
+                    if cfg!(target_os = "macos") || ended.is_none() {
                         so_far(words.trim_start().into());
                     }
                 }

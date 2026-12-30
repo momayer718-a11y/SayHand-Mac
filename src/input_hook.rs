@@ -707,3 +707,5 @@ mod tests {
 
 #[cfg(target_os="macos")]
 pub use native::{dispatch,invalidate,guard_check};
+#[cfg(all(test, target_os="macos"))]
+pub(crate) use native::tests::right_option_edges;

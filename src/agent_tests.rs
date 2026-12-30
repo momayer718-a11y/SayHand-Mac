@@ -2316,6 +2316,15 @@ fn waits() -> Vec<(&'static str, Value)> {
     vec![("wait", json!({"for": "user"}))]
 }
 
+// A new spoken target on a 1920x1080 Mac gets a 1152x648 view. The
+// follow-up view is still 1067x600. Assert both mappings independently:
+// the model's (100,100) is desktop (167,167), then (93,93) on the next
+// image. A non-Mac request uses 1067x600 for both.
+const SPEECH_VIEW: &str = if cfg!(target_os = "macos") { "Screen now, 1152x648 pixels" } else { "Screen now, 1067x600 pixels" };
+const SPEECH_CLICK: &str = if cfg!(target_os = "macos") { "click(167, 167)" } else { "click(180, 180)" };
+const SHARP_HISTORY: &str = if cfg!(target_os = "macos") { "click(167, 167) -> done" } else { "click(180, 180) -> done" };
+const SMALL_HISTORY: &str = if cfg!(target_os = "macos") { "click(93, 93) -> done" } else { "click(100, 100) -> done" };
+
 fn texts(q: &Value) -> String {
     let all = q["input"].as_array().unwrap().iter().filter_map(|i| i["content"].as_array()).flatten();
     all.filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")
@@ -2465,9 +2474,13 @@ async fn there_and_back(name: &str, cut: bool, open: bool) -> Value {
     r.hear("继续刚才那个", 0.9, 0.9);
     let did = r.until("the name again", |r| r.tag() == NAME).await;
     assert!(did.is_empty(), "the name comes before the first step: {did:?}");
-    let did = r.until("the step", |r| r.a.task.steps.last().is_some_and(|s| s.text.starts_with("click(900"))).await;
-    assert_eq!(did.len(), 1, "{did:?}");
-    asked.recv().await.unwrap()
+    // A later question may already have rewritten the history in its own
+    // coordinates. Verify the original job on the desktop, not that text.
+    let did = r.until("the step", |r| r.a.task.steps.last().is_some_and(|s| s.point.is_some())).await;
+    let q = asked.recv().await.unwrap();
+    let expected = if cfg!(target_os = "macos") && !cut { "click(834, 500)" } else { "click(900, 540)" };
+    assert_eq!(did, [expected], "{}", texts(&q));
+    q
 }
 
 #[tokio::test]
@@ -2505,12 +2518,13 @@ async fn a_question_brings_only_what_is_new() {
     r.a.cfg.model.max_parallel = 1;
     r.a.cfg.provider.think = "medium".into();
     r.hear("点一下左边", 0.9, 0.9);
-    r.until("the first step", |r| r.a.task.acts() == 1).await;
+    let mut did = r.until("the first step", |r| r.a.task.acts() == 1).await;
     r.a.store.push(flat(1920, 1080, 90));
-    let did = r.until("the second step", |r| r.a.task.acts() == 2).await;
-    assert_eq!(did, ["wait(Screen)", "click(960, 540)"], "on a sharp picture, whose measures count");
+    // A click and its wait can arrive in the same event-loop iteration.
+    did.extend(r.until("the second step", |r| r.a.task.acts() == 2).await);
+    assert_eq!(did, [SPEECH_CLICK, "wait(Screen)", "click(960, 540)"], "the second click is on a sharp picture");
     let first = asked.recv().await.unwrap();
-    assert!(first["previous_response_id"].is_null() && texts(&first).contains("Screen now, 1067x600 pixels"), "{}", texts(&first));
+    assert!(first["previous_response_id"].is_null() && texts(&first).contains(SPEECH_VIEW), "{}", texts(&first));
     assert!(first["instructions"].as_str().unwrap().contains("look_closer") && first["tools"].to_string().contains("look_closer"));
     let second = asked.recv().await.unwrap();
     assert_eq!(outputs(&second), ["done", "done"]);
@@ -2527,7 +2541,7 @@ async fn a_question_brings_only_what_is_new() {
     r.until("the third step", |r| r.a.task.acts() >= 3 && r.a.flights.is_empty()).await;
     let fourth = asked.recv().await.unwrap();
     assert!(texts(&fourth).starts_with("The user says: ，再点右边"), "{}", texts(&fourth));
-    assert!(texts(&fourth).contains("x600 pixels") || pictures(&fourth) == 0, "small again: {}", texts(&fourth));
+    assert!(texts(&fourth).contains(SPEECH_VIEW) || pictures(&fourth) == 0, "small again: {}", texts(&fourth));
 }
 
 #[tokio::test]
@@ -2536,8 +2550,8 @@ async fn a_broken_connection_costs_one_more_question_and_no_step() {
     let mut asked = r.on_a_line(rules(vec![
         ("点一下", vec![("click", json!({"x": 100, "y": 100}))]),
         ("The user has said nothing new", vec![]),
-        ("click(180, 180) -> done", vec![("click", json!({"x": 300, "y": 100})), ("done", json!({}))]),
-        ("click(100, 100) -> done", vec![("click", json!({"x": 300, "y": 100})), ("done", json!({}))]),
+        (SHARP_HISTORY, vec![("click", json!({"x": 300, "y": 100})), ("done", json!({}))]),
+        (SMALL_HISTORY, vec![("click", json!({"x": 300, "y": 100})), ("done", json!({}))]),
     ]))
     .await;
     r.a.cfg.model.max_parallel = 1;
@@ -2545,6 +2559,7 @@ async fn a_broken_connection_costs_one_more_question_and_no_step() {
     let did = r.until("the end", |r| r.a.task.finished.is_some() || r.a.task.acts() == 2 && r.a.flights.is_empty()).await;
     // by then there may be a new connection or not yet one: the picture is sharp without it, and so the place another one
     assert_eq!(did.len(), 2, "{did:?}\n{}", r.written());
+    assert_eq!(did[0], SPEECH_CLICK);
     let (_, second) = (asked.recv().await.unwrap(), asked.recv().await.unwrap());
     assert!(second["previous_response_id"].is_string());
     assert!(r.written().contains("line_down") || r.written().contains("anew"), "{}", r.written());
@@ -2566,8 +2581,7 @@ async fn a_long_conversation_is_begun_anew_without_its_pictures() {
     let (_, second) = (asked.recv().await.unwrap(), asked.recv().await.unwrap());
     assert!(second["previous_response_id"].is_null() && outputs(&second).is_empty());
     let text = texts(&second);
-    // the place as the model wrote it, on a picture of 1067x600; it was pressed at (180, 180)
-    assert!(text.contains("点一下两边") && text.contains("click(100, 100) -> done") && text.contains("左边是设置"), "{text}");
+    assert!(text.contains("点一下两边") && text.contains(SMALL_HISTORY) && text.contains("左边是设置"), "{text}");
 }
 
 #[tokio::test]

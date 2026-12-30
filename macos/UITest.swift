@@ -105,6 +105,71 @@ enum UITest {
         return false
     }
     @MainActor
+    static func inspectPress(_ ui: Desktop) -> Bool {
+        // Exercise the modifier edge decoder without posting OS events.
+        let both = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x60)
+        let right = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x40)
+        let left = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x20)
+        guard toCore[61] == 0xa5, optionDown(61, flags: right), !optionDown(61, flags: []),
+              !optionDown(61, flags: left), optionDown(61, flags: both),
+              inputModifiers(right, talking: true, left: false, right: true) == 0,
+              inputModifiers(right, talking: false, left: false, right: true) == 2,
+              inputModifiers(right.union(.maskShift), talking: true, left: false, right: true) == 4,
+              inputModifiers(both, talking: true, left: true, right: true) == 2 else { return false }
+        let strip = ui.hud.liveStrip
+        func face(_ id: Int, _ phase: String, _ queued: Int, _ stage: String = "click") {
+            let held = phase == "holding"
+            let state: Payload = ["id": id, "phase": phase, "queued": queued, "key": tr("右 Option", "Right Option")]
+            ui.receive("face", [
+                "live": false, "mic": held, "hears": held, "up": true, "stage": stage, "press": state,
+                "display_number": 2, "bar": ["stop": stage != "idle", "text": held ? "聆听中" : "执行中"] as Payload
+            ] as Payload)
+        }
+        func words(_ id: Int, _ s: String) {
+            ui.receive("pressWords", ["id": id, "text": s] as Payload)
+        }
+        face(1, "opening", 0, "idle")
+        guard strip.statusFits, strip.visibleText[0] == tr("准备中", "Starting") else { return false }
+        face(1, "holding", 0, "idle")
+        words(1, tr("打开", "Open"))
+        words(1, tr("打开日历", "Open Calendar"))
+        guard strip.statusFits, snapshot(ui.hud.viewForInspection, "held-first") else { return false }
+        face(1, "submitted", 0)
+        guard let panel = ui.hud.viewForInspection else { return false }
+        for id in 2...4 {
+            let phrase = [tr("切到周视图", "Show week view"), tr("再看看周三下午", "Check Wednesday afternoon"),
+                          tr("打开会议详情", "Open meeting details")][id - 2]
+            face(id, "holding", id - 2)
+            words(id - 1, "stale")
+            guard strip.visibleText[1] != "stale", !strip.visibleText.contains(tr("打开日历", "Open Calendar")) else { return false }
+            for db in [-43, -36, -29, -21, -30, -33, -26, -39] { ui.receive("voiceMeter", db) }
+            words(id, String(phrase.prefix(2)))
+            words(id, phrase)
+            words(id - 1, "stale")
+            face(id, "holding", id - 2)
+            guard strip.statusFits, ui.hud.viewForInspection === panel, strip.visibleText[0] == tr("正在听", "Listening"),
+                  strip.visibleText[1] == phrase, strip.visibleText[2].hasPrefix(tr("正在点击", "Clicking")),
+                  strip.visibleText[4] == tr("松开执行", "Release to run") else { return false }
+            if id == 3, !snapshot(panel, "held-busy") { return false }
+            face(id, "finalizing", id - 2)
+            guard strip.statusFits, strip.visibleText[1] == phrase, strip.visibleText[0] == tr("转写中", "Finishing") else { return false }
+            if id == 3, !snapshot(panel, "held-release") { return false }
+            face(id, "queued", id - 1)
+            guard strip.statusFits, strip.visibleText[4] == tr("待执行 \(id - 1)", "\(id - 1) queued") else { return false }
+        }
+        guard snapshot(panel, "held-queue") else { return false }
+        face(4, "submitted", 0, "locate")
+        guard strip.statusFits, strip.visibleText[0] == tr("已提交", "Submitted"), snapshot(panel, "held-sent") else { return false }
+        face(0, "ready", 0, "locate")
+        guard strip.visibleText[1].contains("Option") else { return false }
+        ui.receive("face", ["mic": false, "live": false, "up": false] as Payload)
+        words(4, "stale")
+        guard !strip.visibleText.contains("stale") else { return false }
+        print("UI_HELD_OK 4 presses, isolated right Option, previews, key-up, pending count, stale callbacks rejected")
+        return true
+    }
+
+    @MainActor
     static func inspectLive(_ ui: Desktop) -> Bool {
         // Three successive utterances while the same task is running.
         // Exercise the actual bridge handlers, including redundant face
@@ -219,7 +284,7 @@ enum UITest {
             try await Task.sleep(nanoseconds: 180_000_000)
             guard snapshot(ui.controls.window?.contentView, "controls"), snapshot(ui.hud.viewForInspection, "task")
             else { return false }
-            guard inspectLive(ui) else { return false }
+            guard inspectLive(ui), inspectPress(ui) else { return false }
             ui.hud.face = [
                 "question": tr("允许在测试文档中输入“周三开会”吗？", "Type “Meeting on Wednesday” in the test document?")
             ]

@@ -34,6 +34,24 @@ private func eventFlags(_ m: UInt32) -> CGEventFlags {
 private let ownTag = Int64.random(in: 1...Int64.max - 1)
 private let inputLock = NSLock()
 private var healthy = false
+private var usingRightOption = false
+// NX_DEVICELALTKEYMASK and NX_DEVICERALTKEYMASK, from IOLLEvent.h.
+// The aggregate Option bit stays set if both sides are pressed.
+private let leftOptionSide: UInt64 = 0x20
+private let rightOptionSide: UInt64 = 0x40
+func optionDown(_ code: CGKeyCode, flags: CGEventFlags) -> Bool {
+    let sides = flags.rawValue & (leftOptionSide | rightOptionSide)
+    if sides == 0 { return flags.contains(.maskAlternate) }
+    return sides & (code == 61 ? rightOptionSide : leftOptionSide) != 0
+}
+
+// Only a swallowed, right-only press belongs to SayHand. Never let a
+// second physical modifier disappear from the executor's safety check.
+func inputModifiers(_ flags: CGEventFlags, talking: Bool, left: Bool, right: Bool) -> UInt32 {
+    let mask = modifierBits(flags)
+    guard talking, right, !left, flags.rawValue & leftOptionSide == 0 else { return mask }
+    return mask & ~UInt32(2)
+}
 private var keyCapture = false
 private var tapPort: CFMachPort?
 private var hookLoop: CFRunLoop?
@@ -68,7 +86,12 @@ func readCursor(_ x: UnsafeMutablePointer<Int32>, _ y: UnsafeMutablePointer<Int3
     let point = CGEvent(source: nil)?.location ?? .zero
     x.pointee = Int32(point.x)
     y.pointee = Int32(point.y)
-    var mask = modifierBits(CGEventSource.flagsState(.combinedSessionState))
+    let flags = CGEventSource.flagsState(.combinedSessionState)
+    let talking = locked { usingRightOption } && flags.contains(.maskAlternate)
+    var mask = inputModifiers(
+        flags, talking: talking,
+        left: talking && CGEventSource.keyState(.hidSystemState, key: 58),
+        right: talking && CGEventSource.keyState(.hidSystemState, key: 61))
     for (i, b) in [CGMouseButton.left, .right, .center].enumerated()
     where CGEventSource.buttonState(.combinedSessionState, button: b) { mask |= 16 << i }
     return mask
@@ -177,7 +200,7 @@ private func intercept(
 ) -> Unmanaged<CGEvent>? {
     let pass = Unmanaged.passUnretained(event)
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-        locked { healthy = false }
+        locked { healthy = false; usingRightOption = false }
         send("invalidated")
         DispatchQueue.main.async { send("attention", "输入监听已暂停，请检查权限并重新启动会话。Input monitoring paused.") }
         return pass
@@ -195,7 +218,10 @@ private func intercept(
         var down = type == .keyDown
         if type == .flagsChanged {
             guard vk != 0 else { return pass }
-            down = CGEventSource.keyState(.hidSystemState, key: k)
+            // Polling the current keyboard for a past edge loses fast presses
+            // when AppKit is busy. Use the flags carried by the event itself.
+            down = (k == 61 || k == 58) ? optionDown(k, flags: event.flags)
+                : CGEventSource.keyState(.hidSystemState, key: k)
         }
         if ours == 0 && locked({ keyCapture }) {
             if down && (mods.nonzeroBitCount > 1 || type != .flagsChanged || vk == 0xa3 || vk == 0xa5) {
@@ -210,6 +236,7 @@ private func intercept(
             return nil
         }
         consume = sh_event(ours, vk, down ? 1 : 0, mods, 0, 0, 0, 0)
+        if ours == 0 && k == 61 { locked { usingRightOption = consume && down } }
     case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
         if ours != 0 { return pass }
         let dx = Int32(clamping: event.getIntegerValueField(.mouseEventDeltaX))
@@ -235,6 +262,7 @@ func watchInput(_ enabled: Bool) -> Bool {
         let (port, loop) = locked { () -> (CFMachPort?, CFRunLoop?) in
             let old = (tapPort, hookLoop)
             healthy = false
+            usingRightOption = false
             tapPort = nil
             hookLoop = nil
             lastPosted = nil

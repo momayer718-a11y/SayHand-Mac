@@ -276,11 +276,16 @@ final class Desktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 obj["sharing"] as? Bool == true ? tr("SayHand · 持续传屏中", "SayHand · Streaming screen") : "SayHand"
             hud.update()
         case "voiceMeter":
-            if hud.receivesVoice, let db = data as? Int { hud.liveStrip.meter(db) }
+            if hud.receivesVoice, hud.face["mic"] as? Bool == true, let db = data as? Int { hud.liveStrip.meter(db) }
+        case "pressWords":
+            if hud.receivesVoice, let id = obj["id"] as? Int,
+               id == hud.press?["id"] as? Int, let words = obj["text"] as? String {
+                hud.liveStrip.pressWords(id, words)
+            }
         case "voiceWords":
-            if hud.receivesVoice { hud.liveStrip.words(text) }
+            if hud.receivesVoice && hud.press == nil { hud.liveStrip.words(text) }
         case "voiceReceipt":
-            if hud.receivesVoice { hud.liveStrip.acknowledge(text) }
+            if hud.receivesVoice && hud.press == nil { hud.liveStrip.acknowledge(text) }
         case "voiceClear": hud.liveStrip.clearWords()
         case "bar":
             // The GUI receives this bar atomically with Face. A separate

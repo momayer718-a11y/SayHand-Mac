@@ -5,6 +5,9 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Feedback {
     pub(super) cost: String,
+    /// Only the masked tail is retained for the short acknowledgement.
+    pub(super) submission: Option<(u64, Instant, String)>,
+    pub(super) preview: Option<(u64, String)>,
     peak: f32,
     metered: Option<Instant>,
     latest: Option<(u64, usize)>,
@@ -32,6 +35,8 @@ impl Feedback {
     }
 
     pub(super) fn reset_words(&mut self) {
+        self.submission = None;
+        self.preview = None;
         self.pending = None;
         self.deferred = None;
         if self.latest.take().is_some() && ui::has_front() {
@@ -44,7 +49,7 @@ impl Feedback {
 impl Agent {
     pub(super) fn live_meter(&mut self, peak: f32) {
         if ui::has_front()
-            && (self.always().is_some() || self.open_mic())
+            && (self.always().is_some() || self.open_mic() || self.press_to_submit() && self.key_is_down())
             && self.session.as_ref().is_some_and(|s| s.up)
             && let Some(db) = self.feedback.meter(Instant::now(), peak)
         {
@@ -152,7 +157,7 @@ impl Agent {
 
 /// Ephemeral local text only. Drop control characters and hide common
 /// credentials, numeric codes and long opaque tokens before crossing the bridge.
-fn excerpt(phrase: &str) -> String {
+pub(super) fn excerpt(phrase: &str) -> String {
     let lower = phrase.to_ascii_lowercase();
     if [
         "密码",

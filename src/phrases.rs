@@ -53,6 +53,12 @@ pub fn is_tail(words: &str) -> bool {
 const CUES: [&str; 15] =
     ["不对", "不是", "错了", "算了", "等等", "等一下", "等下", "先别", "别点", "别动", "停一下", "停下", "取消", "不要", "说错"];
 
+#[cfg(target_os = "macos")]
+pub fn begins_correction(words: &str) -> bool {
+    let start = words.trim_start_matches(|c: char| !c.is_alphanumeric());
+    CUES.iter().any(|cue| start.starts_with(cue))
+}
+
 /// Did the newest `added` bytes of `heard` complete a phrase that may turn the request around?
 pub fn turned_around(heard: &str, added: usize) -> bool {
     let old = heard.len() - added;

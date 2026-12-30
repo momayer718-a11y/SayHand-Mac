@@ -6,6 +6,10 @@ use crate::transcriber::{Transcriber, tests as service};
 use crate::console_input::Typed;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[cfg(target_os = "macos")]
+#[path = "mac/press_tests.rs"]
+mod press_tests;
+
 /// The same agent without Live. `transcriber`: who writes down what is said.
 fn held(name: &str, transcriber: Option<Transcriber>) -> Rig {
     let mut r = rig(name);
@@ -351,6 +355,9 @@ async fn the_key_records_until_it_is_let_go() {
     next(&mut r).await;
     let first = got.recv().await.unwrap().samples;
     let seconds = first.len() as f64 / crate::audio::RATE as f64;
+    #[cfg(target_os = "macos")]
+    assert!((0.6..0.89).contains(&seconds), "one 40ms packet of rounding, no 300ms tail: {seconds}");
+    #[cfg(not(target_os = "macos"))]
     assert!((0.7..1.3).contains(&seconds), "as long as the key was held, and a little for the last word: {seconds}");
     assert!(r.a.task.heard.is_empty() && r.a.unwritten.is_some(), "the service failed every time, but nothing is lost");
     // a tap sends the same again
@@ -379,6 +386,7 @@ async fn the_key_records_until_it_is_let_go() {
 }
 
 #[tokio::test]
+#[cfg(not(target_os = "macos"))]
 async fn what_is_clear_begins_while_the_user_still_talks() {
     let mut r = held_in_pieces("ahead");
     r.a.cfg.provider.ahead = true;
@@ -414,6 +422,7 @@ async fn what_is_clear_begins_while_the_user_still_talks() {
 }
 
 #[tokio::test]
+#[cfg(not(target_os = "macos"))]
 async fn an_answer_to_the_beginning_stands_if_nothing_followed() {
     let mut r = held_in_pieces("ahead-all");
     r.a.cfg.provider.ahead = true;
@@ -485,11 +494,11 @@ async fn asked_twice_the_quicker_answer_counts() {
     r.reply(ids[1], Action::Wait { on: WaitFor::Screen });
     r.end(ids[1]);
     assert_eq!(r.a.task.screen_waits, 1, "and it is one wait, not two");
-    // while the user still talks, one is enough
+    // Only front ends with speculative execution can ask on a partial.
     r.a.task.finished = None;
     let talk = r.press();
     r.a.on(Ev::SoFar(talk, "再点那个。".into()));
-    assert_eq!(r.a.flights.values().filter(|f| f.ahead.is_some()).count(), 1);
+    assert_eq!(r.a.flights.values().filter(|f| f.ahead.is_some()).count(), usize::from(!cfg!(target_os = "macos")));
 }
 
 /// One question that thinks, and after a while the same one without thinking: (the first, the second).
@@ -861,13 +870,20 @@ async fn a_pause_is_enough_to_write_down_the_beginning() {
     r.a.opts.source = Source::Wav(file);
     r.a.on_guard(GuardEv::Talk(true));
     let t0 = Instant::now();
-    while r.a.task.heard.is_empty() {
+    while if cfg!(target_os = "macos") { !r.written().contains("hold_partial") } else { r.a.task.heard.is_empty() } {
         assert!(t0.elapsed() < Duration::from_millis(2000), "it is known while the user talks");
         tokio::time::sleep(Duration::from_millis(10)).await;
         while let Ok(e) = r._ev.try_recv() {
             r.a.on(e);
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        assert!(r.a.key_is_down() && r.a.task.heard.is_empty() && r.a.flights.is_empty());
+        let state = r.a.face().press.unwrap();
+        assert_eq!(r.a.press_preview(state.id), Some("打开记事本。"));
+    }
+    #[cfg(not(target_os = "macos"))]
     assert!(r.a.key_is_down() && r.a.task.heard == "打开记事本。");
     // silent for longer than the end of a word lasts
     tokio::time::sleep(Duration::from_millis(2550).saturating_sub(t0.elapsed())).await;

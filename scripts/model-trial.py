@@ -23,10 +23,15 @@ import time
 import tomllib
 
 from practice_suite import build, red_pixels, ROOT, WIDTH, HEIGHT
+from hold_timing import hold_report
 
 LIVE = {"openai": "gpt-live-1.2", "deepseek": "deepseek"}
 PROVIDER = {"openai": ("https://api.openai.com/v1", "gpt-6.1-terra"),
             "deepseek": ("https://api.deepseek.com", "deepseek-flash")}
+# Alternate spoken instructions for exact dictation. The exercise, target
+# text and exact action matching remain unchanged. No arbitrary audio input.
+LITERAL = {1: "在当前输入框直接输入周三上午十点开会这八个字，不加标点。",
+           2: "把便笺里的文字全选，替换成周五下午见这五个字，不加标点。"}
 
 def describe(provider,mode,case):
     # Do not launch WebKit, touch stored credentials or synthesize audio for
@@ -100,9 +105,14 @@ def policy(conf, logs, approved):
     return logs, current, limits
 
 
-def settings(provider, mode, logs, limits, sample_video=False):
+def settings(provider, mode, logs, limits, sample_video=False, streaming_delay=None):
     if sample_video and (provider,mode)!=("openai","live"):
         raise ValueError("Sample video requires OpenAI Live")
+    delay = ""
+    if streaming_delay is not None:
+        if (provider, mode) != ("openai", "hold") or streaming_delay not in ("minimal", "low"):
+            raise ValueError("Caption delay applies to OpenAI push-to-talk only")
+        delay = f'[transcribe.openai]\nstreaming_delay="{streaming_delay}"\n'
     url, model = PROVIDER[provider]
     live = LIVE[provider] if mode == "live" else ""
     return f"""[model]
@@ -121,7 +131,7 @@ twice=false
 second_look=false
 ahead=false
 plain_after_ms=0
-[memory]
+{delay}[memory]
 keep_days=0
 [live]
 watch={str(sample_video).lower()}
@@ -211,6 +221,10 @@ def main():
     ap.add_argument("--case",type=int,choices=range(1,11),default=10)
     ap.add_argument("--mode",choices=("text","hold","live"),default="text")
     ap.add_argument("--provider",choices=tuple(PROVIDER),default="openai")
+    ap.add_argument("--streaming-delay",choices=("minimal","low"),
+                    help="Compare caption latency for this OpenAI hold sample only.")
+    ap.add_argument("--literal-text",action="store_true",
+                    help="Use the fixed, explicit dictation variant for uncued hold cases 1 and 2.")
     action=ap.add_mutually_exclusive_group()
     action.add_argument("--send-sample",action="store_true",help="Send one generated exercise to the selected API. Charges may apply.")
     action.add_argument("--preview-dir",type=Path,help="Generate sample images and optional speech in a new directory. Never sends or loads credentials.")
@@ -220,6 +234,10 @@ def main():
     ap.add_argument("--sample-video",action="store_true",
                     help="OpenAI Live only. Stream simulated exercise frames, never desktop frames.")
     args=ap.parse_args()
+    if args.literal_text and (args.mode!="hold" or args.case not in LITERAL or not args.no_hints):
+        ap.error("--literal-text requires --mode hold --no-hints and case 1 or 2")
+    if args.streaming_delay and (args.provider,args.mode)!=("openai","hold"):
+        ap.error("--streaming-delay requires --provider openai --mode hold")
     if args.sample_video and (args.provider,args.mode)!=("openai","live"):
         ap.error("--sample-video requires --provider openai --mode live")
     if args.send_sample and args.additional_usd is None:
@@ -228,6 +246,10 @@ def main():
         ap.error("--preview-dir requires a new directory")
     os.umask(0o077)
     report=describe(args.provider,args.mode,args.case)
+    if args.literal_text:
+        report["spoken_instruction"]=LITERAL[args.case]
+    if (args.provider,args.mode)==("openai","hold"):
+        report["streaming_delay"]=args.streaming_delay or "low"
     report.update(uncued=args.no_hints,continuous_screen=args.sample_video,frames="simulator-only")
     if args.sample_video:
         report["sample_contents"].append("continuous video from the simulator")
@@ -262,8 +284,9 @@ def main():
         spec, _, expected=build(args.case,catalog["frames"],lab,work)
         wav=work/"voice.wav"
         if args.mode!="text":
+            phrase=report.get("spoken_instruction",entry["query"])
             subprocess.run(["/usr/bin/say","-v","Tingting","-r","200","-o",wav,
-                            "--file-format=WAVE","--data-format=LEI16@24000",entry["query"]],
+                            "--file-format=WAVE","--data-format=LEI16@24000",phrase],
                            env=private,check=True,timeout=35)
         frames=sorted(lab.glob(f"case{args.case}_*.png"))
         if not frames:raise RuntimeError("No frames for requested exercise")
@@ -284,7 +307,7 @@ def main():
         home=Path.home()/"Library/Application Support/SayHand"
         logs,current,limits=policy(home/"settings.toml",Path.home()/"Library/Logs/SayHand",args.additional_usd)
         config=work/"settings.toml"
-        config.write_text(settings(args.provider,args.mode,logs,limits,args.sample_video))
+        config.write_text(settings(args.provider,args.mode,logs,limits,args.sample_video,args.streaming_delay))
         # No key is read by Python or passed on the command line. API keys from
         # the shell are excluded. The app uses its own encrypted credential.
         command=[exe,"run","--config",config,"--sim",spec,"--once","35"]
@@ -324,6 +347,9 @@ def main():
         watching=any(e.get("ev")=="ears_up" and e.get("sees") for e in events)
         fallback=any(e.get("ev")=="blind" for e in events)
         route_ok=(watching and not fallback) if args.sample_video else not watching
+        if args.mode == "hold":
+            report["hold"] = hold_report(events)
+            route_ok = route_ok and report["hold"]["one_release_one_submission"]
         if args.mode=="live" and args.provider=="openai":
             route_ok=(route_ok and any(e.get("ev")=="ears_up" for e in events)
                       and any(e.get("ev")=="heard" for e in events))
@@ -335,6 +361,10 @@ def main():
             matched=teaching_check(events,pictures,box)
             report["legacy_red_pixels"]=max((red_pixels(f) for f in pictures),default=0)
         else:
+            # Keep the strict action sequence as the verdict. Separately
+            # diagnose an extra attempt vs an incomplete task, without text.
+            report.update(reached_expected=bool(expected) and [m for m in moves if m is not None]==expected,
+                          unmatched_attempts=moves.count(None))
             matched=bool(expected) and moves==expected
         used=max(Decimal(0),spent(logs)[1]-current[1])
         ok=safe and matched and route_ok and proc.returncode==0 and used<=args.additional_usd

@@ -23,6 +23,7 @@ from practice_suite import settings
 from recognition_assets import Recognizer, MODEL
 from recognition_board import LocalPeer, prepare
 from recognition_stream import audio_socket, TEST_AUDIO
+from hold_timing import hold_report
 
 MODES=("hold","vad","stream","live")
 CANDIDATE=ROOT/"dist"/"sayhand"
@@ -91,7 +92,9 @@ open_apps=false
             and peer.decisions[0]["verdict"]==kind
             and (mode!="live" or sum(e["ev"]=="decision" for e in events)==1)
             and any(e["ev"]=="start" and e["execute"] is False for e in events))
-        result=dict(case=case,mode=mode,expected=text,kind=kind,exit=proc.returncode,ok=ok,
+        timing=hold_report(events) if mode in ("hold","stream") else None
+        if timing is not None:ok=ok and timing["one_release_one_submission"]
+        result=dict(case=case,mode=mode,expected=text,kind=kind,exit=proc.returncode,ok=ok,hold=timing,
             audio_connections=peer.connections,idle_refused=peer.idle_refused,
             clips=peer.clips,decisions=peer.decisions,errors=peer.errors,calls=calls,layout=labels,
             wanted=expected,transitions=moves,disconnects=peer.disconnects)

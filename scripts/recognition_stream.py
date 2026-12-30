@@ -64,6 +64,7 @@ class StreamingASR:
         decoded=False
         busy=0.0
         item="audio-1"
+        preview=""
         with self.peer.decoder.stream() as (append,finish):
             for message in ws:
                 event=json.loads(message)
@@ -79,9 +80,16 @@ class StreamingASR:
                     n+=len(pcm)
                     assert n<=48000*12
                     start=time.monotonic()
-                    append(pcm)
+                    partial = append(pcm, preview=not live and frames % 4 == 0)
                     busy+=time.monotonic()-start
-                    if not live:continue
+                    if not live:
+                        # A partial hypothesis may be revised. Send only
+                        # append-only extensions. The final may still differ.
+                        if partial and partial.startswith(preview) and partial != preview:
+                            emit("conversation.item.input_audio_transcription.delta",
+                                 item_id=item,delta=partial[len(preview):])
+                            preview=partial
+                        continue
                     if any(6<=b<250 for b in pcm[1::2]):last_active=frames
                     # Decide from the received signal alone. A 600 ms pause
                     # completes the one utterance in each live exercise.

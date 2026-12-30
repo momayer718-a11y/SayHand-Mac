@@ -26,6 +26,7 @@ import time
 import wave
 
 from fixture_suite import Fixture
+from hold_timing import hold_report
 from offline_run import ROOT, TOKEN, stream
 
 MODES = ("text", "hold", "vad")
@@ -285,11 +286,15 @@ def exercise(exe, root, lab, catalog, case, mode):
                               recognized_to_action=interval(decision,"call"),
                               recognized_to_transition=interval(decision,"sim"),
                               recognized_to_first_step_complete=interval(decision,"step")))
+        if mode == "hold":
+            result["hold"] = hold_report(events)
         if case == 9:
             result["arrow_pixels"] = max((red_pixels(p) for p in shots.glob("*.png")),default=0)
         (root/(name+".json")).write_text(json.dumps(dict(result, events=events), ensure_ascii=False,indent=2))
         assert proc.returncode == 0 and peer.finish.is_set(), (name, stdout[-240:])
         assert peer.heard and peer.images >= 1, result
+        if mode == "hold":
+            assert result["hold"]["one_release_one_submission"], result
         assert (peer.recordings > 0 and peer.saw_start and peer.saw_end) if mode != "text" else peer.recordings == 0, result
         assert all(e.get("execute") is not True for e in events) and "✓ 完成" in stdout
         assert len(calls)==len(steps)+1 and calls[-1] == "done", (calls, result)

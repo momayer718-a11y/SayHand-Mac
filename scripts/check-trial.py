@@ -10,6 +10,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import tomllib
 
@@ -38,6 +39,29 @@ def check_arrows():
 
 def main():
     check_arrows()
+    for case,phrase in trial.LITERAL.items():
+        args=[sys.executable, "-B", HERE/"model-trial.py", "--mode", "hold", "--case", str(case),
+              "--literal-text", "--streaming-delay", "minimal"]
+        assert subprocess.run(args,capture_output=True).returncode==2
+        preview=json.loads(subprocess.check_output([*args, "--no-hints"],text=True))
+        assert preview["spoken_instruction"]==phrase and preview["streaming_delay"]=="minimal"
+        assert preview["instruction"]==trial.describe("openai","hold",case)["instruction"]
+        assert preview["preview"] and not preview["rendered"] and not preview["contacted_provider"]
+    trace = [dict(ev=ev, id=7, t=100*i, held=ev=="hold_partial", to="done" if ev=="sim" else None) for i,ev in enumerate(
+        ["talk", "hold_partial", "hold_release", "hold_submitted", "said", "ask", "call", "sim"])]
+    check = trial.hold_report(trace)
+    assert check["one_release_one_submission"] and check["preview_while_held"]
+    assert check["first_preview_ms"] == 100 and check["release_to_submit_ms"] == 100
+    assert check["release_to_first_call_ms"] == 400 and check["release_to_first_change_ms"] == 500
+    inert = dict(trace[-1],to=None,t=655)
+    assert trial.hold_report(trace[:-1]+[inert])["release_to_first_change_ms"] is None
+    assert trial.hold_report(trace[:-1]+[inert,trace[-1]])["release_to_first_change_ms"] == 500
+    late = trial.hold_report([trace[0],trace[2],dict(trace[1],held=False,t=238)] + trace[3:])
+    assert not late["preview_while_held"] and late["first_partial_ms"]==238 and late["first_preview_ms"] is None
+    assert not trial.hold_report(trace[:2] + [dict(ev="ask")] + trace[2:])["one_release_one_submission"]
+    assert not trial.hold_report(trace + trace[2:4])["one_release_one_submission"]
+    assert not trial.hold_report([trace[0], dict(trace[1],id=5)] + trace[2:])["preview_while_held"]
+    assert not trial.hold_report([trace[0], trace[1], dict(trace[2],id=5)] + trace[3:])["one_release_one_submission"]
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--binary",type=Path,default=HERE.parent/"dist/sayhand")
     args = ap.parse_args()
@@ -61,6 +85,16 @@ def main():
         folder, spent, limits=trial.policy(settings,logs,trial.money("0.40"))
         assert folder==logs and spent==(Decimal("1.0"),Decimal("3.5"))
         assert limits==[Decimal("1.15"),Decimal("3.90")]
+        for delay in ("minimal","low"):
+            changed=tomllib.loads(trial.settings("openai","hold",logs,limits,streaming_delay=delay))
+            assert changed.pop("transcribe")=={"openai":{"streaming_delay":delay}}
+            assert changed==tomllib.loads(trial.settings("openai","hold",logs,limits))
+        for vendor, mode, delay in (("openai","text","low"),("deepseek","hold","low"),("openai","hold","invalid")):
+            try:
+                trial.settings(vendor,mode,logs,limits,streaming_delay=delay)
+                raise AssertionError("Invalid delay override accepted")
+            except ValueError:
+                pass
         for invalid in [".1", "1.0"]:
             settings.write_text("[budget]\ndaily_usd=0.1\n" if invalid==".1" else "[budget]\ntotal_usd=1.0\n")
             try:

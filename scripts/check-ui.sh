@@ -19,5 +19,6 @@ for item in zh-light en-dark; do
     grep -q 'UI_TEST_OK' "$dir/stdout"
     for state in guide account key; do grep -q "^UI_PIXELS $state " "$dir/stdout"; done
     grep -q '^UI_LIVE_OK' "$dir/stdout"
-    for pic in guide account key controls task live-listen live-busy live-sent confirm permissions; do test -s "$dir/$pic.png"; done
+    grep -q '^UI_HELD_OK' "$dir/stdout"
+    for pic in guide account key controls task live-listen live-busy live-sent held-first held-busy held-release held-queue held-sent confirm permissions; do test -s "$dir/$pic.png"; done
 done

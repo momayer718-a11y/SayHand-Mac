@@ -1,10 +1,14 @@
-//! The microphone is only open while the user holds a key, or they type a line. All of it is meant for us, and what they say is written down
-//! while they say it: whoever is at work hears of it at once, and what is clear can begin before the key is let go. Once it is, nothing more
-//! of it is to come. What had been decided without the last words is not begun any more.
+//! The microphone is open while the key is held. On macOS, partial results
+//! are captions only. Release commits one utterance, in order, independently
+//! of the action already in flight. Other front ends can still act early.
 use super::*;
 use crate::transcriber::{self, Transcriber};
 use crate::console_input::Typed;
 use std::sync::atomic::AtomicBool;
+
+#[cfg(target_os = "macos")]
+#[path = "mac/press.rs"]
+mod press;
 
 /// How the user's words get here.
 pub enum Hearing {
@@ -42,6 +46,8 @@ pub(super) struct Talk {
     words: Option<Result<String, String>>,
     /// What is written down while the user is still talking.
     so_far: String,
+    #[cfg(target_os = "macos")]
+    press: press::Recording,
     /// So much of that is known to the task already.
     passed: String,
     /// The last thing they have said is that all of it should stop.
@@ -77,6 +83,17 @@ async fn record(source: Source, on: impl Fn(AudioEv) + Send + 'static, mut let_g
             wanted = &mut let_go, if until.is_none() => match wanted {
                 Ok(()) => {
                     over.store(true, Ordering::Relaxed);
+                    // Never record the next press into the preceding one.
+                    // Drain only packets already captured at key-up.
+                    if cfg!(target_os = "macos") {
+                        rx.close();
+                        drop(mic);
+                        while let Ok(c) = rx.try_recv() {
+                            sound.extend(&c);
+                            let _ = along.send(c);
+                        }
+                        return Some(Ok(sound));
+                    }
                     until = Some(Instant::now() + if transcriber::over(&sound, TAIL) { Duration::ZERO } else { TAIL });
                 }
                 Err(_) => return None,
@@ -104,6 +121,14 @@ pub(super) fn rest<'a>(words: &'a str, known: &str) -> Option<&'a str> {
 }
 
 impl Agent {
+    pub(super) fn press_to_submit(&self) -> bool {
+        cfg!(target_os = "macos") && matches!(self.hearing, Hearing::Held(Some(_)))
+    }
+
+    pub(super) fn holding(&self, id: u64) -> bool {
+        self.talks.iter().any(|t| t.id == id && t.held.is_some())
+    }
+
     /// Every sentence has an end that is told, and there is no doubt whom it was meant for.
     pub(super) fn whole(&self) -> bool {
         self.quiet || matches!(self.hearing, Hearing::Held(_))
@@ -111,12 +136,16 @@ impl Agent {
 
     /// The same, and no more words are to come before the user holds the key again.
     pub(super) fn all_there(&self) -> bool {
-        self.whole() && !self.key_is_down()
+        self.whole() && (self.press_to_submit() || !self.key_is_down())
     }
 
     /// The user is talking, or what they said is being written down.
     pub(super) fn listening(&self) -> bool {
-        !self.talks.is_empty()
+        if self.press_to_submit() {
+            self.talks.iter().any(|t| t.held.is_some() || t.words.is_none())
+        } else {
+            !self.talks.is_empty()
+        }
     }
 
     /// The key is down and the microphone is open: the user can talk.
@@ -181,15 +210,23 @@ impl Agent {
 
     /// The key went down or up.
     pub(super) fn on_talk(&mut self, down: bool) {
+        if down && self.press_to_submit() && self.key_is_down() { return; }
         self.by_hand = None;
         // the last press ends here too if nobody saw the key go up
         for t in &mut self.talks {
             if let Some(h) = t.held.take() {
+                #[cfg(target_os = "macos")]
+                {
+                    t.press.released = Some(Instant::now());
+                    self.log.ev("hold_release", json!({"id":t.id,"ms":t.since.elapsed().as_millis()}));
+                }
                 let _ = h.send(());
             }
         }
         let Hearing::Held(transcriber) = &self.hearing else { return };
         if !down {
+            #[cfg(target_os = "macos")]
+            self.advance_presses();
             return;
         }
         let Some(transcriber) = transcriber.clone() else { return };
@@ -219,7 +256,7 @@ impl Agent {
                     }
                 }
             };
-            let recorded = record(source, move |e| drop(tx.send(Ev::Audio(e))), let_go, &over, to);
+            let recorded = record(source, move |e| drop(tx.send(Ev::PressAudio(id, e))), let_go, &over, to);
             tokio::pin!(words, recorded);
             let (r, words) = tokio::select! {
                 r = &mut recorded => {
@@ -266,7 +303,7 @@ impl Agent {
     /// The keys to talk with were the beginning of a shortcut for another program.
     pub(super) fn on_no_talk(&mut self) {
         // whoever has said something by then has only let go of them in another way
-        if self.talks.iter().any(|t| t.held.is_some() && !t.so_far.is_empty()) {
+        if !self.press_to_submit() && self.talks.iter().any(|t| t.held.is_some() && !t.so_far.is_empty()) {
             return self.on_talk(false);
         }
         self.talks.retain(|t| t.held.is_none());
@@ -285,7 +322,10 @@ impl Agent {
         // Without a Live audio packet its initial timed scene would never start.
         if self.opts.sim.is_some() { self.log.audio_started(); }
         let id = self.next_id();
-        self.talks.push_back(Talk { id, since: Instant::now(), typed, held, open: false, words, so_far: String::new(), passed: String::new(), stop: None });
+        self.talks.push_back(Talk { id, since: Instant::now(), typed, held, open: false, words, so_far: String::new(), passed: String::new(), stop: None,
+            #[cfg(target_os = "macos")]
+            press: Default::default(),
+        });
         id
     }
 
@@ -300,7 +340,7 @@ impl Agent {
         self.log.ev("talk", json!({"id": id}));
         let (tx, ledger, log, again) = (self.tx.clone(), self.ledger.clone(), self.log.clone(), self.unwritten.take());
         let key = keys::pretty(&self.cfg.hotkeys.talk);
-        tokio::spawn(async move {
+        let _writer = tokio::spawn(async move {
             let (words, left) = match sound.await {
                 // not wanted any more, but what was left from before still is
                 None => (Err(String::new()), again),
@@ -322,10 +362,16 @@ impl Agent {
             };
             let _ = tx.send(Ev::Written(id, words, left));
         });
+        #[cfg(target_os = "macos")]
+        if self.press_to_submit() {
+            self.talks.back_mut().unwrap().press.writer = Some(_writer.abort_handle());
+        }
     }
 
     /// The user is still talking, and this much of it is written down.
     pub(super) fn on_so_far(&mut self, id: u64, words: String) {
+        #[cfg(target_os = "macos")]
+        if self.press_to_submit() { return self.preview_press(id, words); }
         let Some(t) = self.talks.iter_mut().find(|t| t.id == id && t.words.is_none()) else { return };
         t.stop = rest(&words, &t.passed).is_some_and(phrases::ends_in_stop).then(Instant::now);
         t.so_far = words;
@@ -337,7 +383,7 @@ impl Agent {
     /// what is clear can begin.
     fn follow(&mut self) {
         // a question is answered with all of it
-        if self.session.is_none() || self.confirm.is_some() {
+        if self.press_to_submit() || self.session.is_none() || self.confirm.is_some() {
             return;
         }
         let paused = self.paused.map(|(t, _)| t);
@@ -402,6 +448,7 @@ impl Agent {
 
     /// Whether so much of what the user is saying is enough to begin with.
     pub(super) fn on_clear(&mut self, id: u64, len: usize, clear: Result<bool, String>) {
+        if self.press_to_submit() { return; }
         let current = self.talks.front().is_some_and(|t| t.id == id && t.passed.len() == len);
         self.log.ev("clear", json!({"clear": clear.as_ref().ok(), "error": clear.as_ref().err(), "current": current}));
         if !current || !self.task.open {
@@ -446,6 +493,8 @@ impl Agent {
     }
 
     pub(super) fn on_written(&mut self, id: u64, words: Result<String, String>, left: Unwritten) {
+        #[cfg(target_os = "macos")]
+        if self.press_to_submit() { return self.finish_press(id, words, left); }
         if left.is_some() {
             self.unwritten = left;
         }
@@ -476,15 +525,20 @@ impl Agent {
 
     /// Words go on in the order in which they were said.
     fn pass_on(&mut self) {
-        while let Some(t) = self.talks.pop_front_if(|t| t.held.is_none() && t.words.is_some()) {
+        while self.talks.front().is_some_and(|t| t.held.is_none() && t.words.is_some()) {
+            #[cfg(target_os = "macos")]
+            if self.press_to_submit() && !self.accept_press() { break; }
+            let t = self.talks.pop_front().unwrap();
             match t.words {
                 Some(Ok(words)) => {
                     say!("{}：{words}", if t.typed { "输入" } else { "语音" });
                     self.on_said(&words, t.since, &t.passed);
                 }
                 Some(Err(why)) => {
-                    self.task.open = false;
-                    self.drop_flights(|f| f.ahead.is_some());
+                    if !self.press_to_submit() {
+                        self.task.open = false;
+                        self.drop_flights(|f| f.ahead.is_some());
+                    }
                     say!("！{why}");
                     match self.what_is_wrong(&why) {
                         Some(x) => self.trouble(x),

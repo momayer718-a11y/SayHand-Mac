@@ -171,6 +171,8 @@ pub enum Ev {
     /// The particular wait that completed. A task can have several in succession.
     ScreenWaited(u64),
     Audio(AudioEv),
+    /// A delayed microphone callback belongs to one key press only.
+    PressAudio(u64, AudioEv),
     /// What marks point at has moved, or is gone.
     Track(News),
     /// What was said while the key was held, or what to tell the user instead; and the recording if it could not be written down.
@@ -1168,6 +1170,9 @@ impl Agent {
                 }
             }
             Ev::Audio(e) => self.on_audio(e),
+            Ev::PressAudio(id, e) => {
+                if self.holding(id) { self.on_audio(e) }
+            }
             Ev::Track(n) => self.on_track(n),
             Ev::Written(id, words, left) => self.on_written(id, words, left),
             Ev::SoFar(id, words) => self.on_so_far(id, words),
@@ -1177,6 +1182,8 @@ impl Agent {
             Ev::Typed(t) => self.on_typed(t),
             Ev::Leave => {}
         }
+        #[cfg(target_os = "macos")]
+        self.advance_presses();
         self.show_bar();
     }
 
@@ -1260,7 +1267,9 @@ impl Agent {
             #[cfg(target_os="macos")]
             sharing: s.is_some_and(|s|s.up && s.sees),
             #[cfg(target_os = "macos")]
-            stage: if live && up { self.live_stage() } else { "idle" },
+            stage: if (live || self.press_to_submit()) && up { self.live_stage() } else { "idle" },
+            #[cfg(target_os = "macos")]
+            press: if up { self.press_state() } else { None },
             #[cfg(target_os = "macos")]
             display_number: if self.view.displays().len() > 1 { self.display + 1 } else { 0 },
             typed_only: matches!(self.hearing, Hearing::Held(None)),
@@ -1279,6 +1288,8 @@ impl Agent {
                 self.face = face.clone();
                 ui::front(ui::Front::Face(face));
             }
+            #[cfg(target_os = "macos")]
+            self.publish_preview();
         }
         // our pointer stays as long as something is going on, and goes home after that
         let under_way = self.under_way();
@@ -1511,6 +1522,8 @@ impl Agent {
         if let Some(s) = self.session.take() {
             self.finish_session(s);
             self.talks.clear();
+            #[cfg(target_os = "macos")]
+            if self.press_to_submit() { self.unwritten = None; }
             self.stop_task(why);
             // whoever switches us off wants the screen back; otherwise there may be something left to read
             self.ink.post(Cmd::Fade { after: Duration::from_secs(if why == HOTKEY { 1 } else { 30 }) });
@@ -3614,6 +3627,8 @@ impl Agent {
         (self.name, self.halted, self.sharp, self.closer, self.filmed) = (None, false, false, None, None);
         let by_user = matches!(why, SAID_STOP | HOTKEY_STOP | PRESSED_STOP);
         if by_user {
+            #[cfg(target_os = "macos")]
+            if self.press_to_submit() { self.cancel_presses("stop"); }
             // not even a look whether the texts on the screen are still needed
             (self.stopped, self.tidy.0) = (true, 0);
             self.tell("用户叫停了。用户说新的话之前，不用叫我");
@@ -3665,6 +3680,9 @@ impl Agent {
             })
         } else {None};
         self.confirm = Some(Confirm { consent,what: what.clone(), step, since: Instant::now(), heard: self.task.heard.len() });
+        // Speech that started before the question is never an answer to it.
+        #[cfg(target_os = "macos")]
+        if self.press_to_submit() { self.cancel_presses("confirmation"); }
         self.task.utterance.clear();
         self.task.phrase_checked = true;
         // beside the ball there are buttons for it
@@ -3806,6 +3824,8 @@ impl Agent {
             }
             GuardEv::Takeover(touch) => {
                 self.touch = Instant::now();
+                #[cfg(target_os = "macos")]
+                if self.press_to_submit() { self.cancel_presses("takeover"); }
                 // Native input revokes the generation before dispatch. Also
                 // cancel local timers here, even before a first tool call or
                 // if the guard was entered directly from the GUI/simulator.
@@ -4173,6 +4193,8 @@ impl Agent {
                 self.close_session("长时间无活动");
             }
         }
+        #[cfg(target_os = "macos")]
+        self.advance_presses();
         self.show_bar();
     }
 }

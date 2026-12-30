@@ -78,6 +78,7 @@ class Recognizer:
         self.new=fn("recognizer_new",P,P,c.c_float)
         self.free=fn("recognizer_free",None,P)
         self.accept=fn("recognizer_accept_waveform",I,P,S,I)
+        self.partial=fn("recognizer_partial_result",S,P)
         self.final=fn("recognizer_final_result",S,P)
     def close(self):
         if self.model:
@@ -89,9 +90,11 @@ class Recognizer:
         if not self.model:raise RuntimeError("Offline ASR model is closed")
         handle=self.new(self.model,24000)
         if not handle:raise RuntimeError("Could not initialize offline ASR")
-        def append(pcm):
+        def append(pcm, preview=False):
             if not pcm or len(pcm)%2:raise ValueError("Expected complete PCM16 samples")
             if self.accept(handle,pcm,len(pcm))<0:raise RuntimeError("ASR decode failed")
+            if preview:
+                return "".join(json.loads(self.partial(handle)).get("partial","").split())
         def finish():
             text=json.loads(self.final(handle))["text"]
             return "".join(text.split())

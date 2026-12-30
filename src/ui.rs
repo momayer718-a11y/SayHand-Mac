@@ -51,6 +51,18 @@ pub fn live(s: String) {
     *live = s;
 }
 
+/// The press and the work beneath it have different lifetimes. The ephemeral
+/// caption travels separately, never in the face cached by the application.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct PressState {
+    pub id: u64,
+    pub phase: &'static str,
+    pub queued: usize,
+    pub key: String,
+    pub by_hand: bool,
+}
+
 /// What there is to know about the work besides the bar. All of it is seen from the agent.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(target_os="macos", derive(serde::Serialize))]
@@ -71,6 +83,8 @@ pub struct Face {
     /// The work line of the native Live HUD, independent of microphone activity.
     #[cfg(target_os = "macos")]
     pub stage: &'static str,
+    #[cfg(target_os = "macos")]
+    pub press: Option<PressState>,
     #[cfg(target_os = "macos")]
     pub display_number: usize,
     /// There is nobody who could write down what is said.
