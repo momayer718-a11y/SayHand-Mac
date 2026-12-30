@@ -1,0 +1,30 @@
+/* macOS additions are included in the embedded, offline page only. */
+:root{color-scheme:light dark}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;letter-spacing:normal}
+.go,.txt,.ico,button.row,.seg button,.tile{cursor:pointer}
+button:disabled{cursor:default}
+@media(prefers-color-scheme:dark){
+  :root{--bg:#202125;--ink:#f3f4f8;--sub:#b8bac5;--line:#3d4049;--soft:#31333c;--btn:#4866cf;--bad:#ff928a}
+  .go:hover{background:#5575e2}
+  .go:active{background:#3c56b4}
+  .go:disabled,.go.plain{background:var(--soft)}
+  .pop,.keys kbd{background:#353844;color:var(--ink)}
+  .keys kbd{box-shadow:0 0 0 1px #515665,0 2px 0 #171922}
+  .pop button:active,.tile:hover{background:#44495a}
+  .tile[aria-pressed=true]{background:var(--btn)}
+  .halo{opacity:.37}
+  .ico svg,.txt svg{filter:brightness(1.9)}
+  input::placeholder{color:#b4b6c0}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*:before,*:after{animation:none!important;transition:none!important}
+}
+.mac-tools{margin:20px auto 0;display:flex;align-items:center;justify-content:center;gap:16px}
+.mac-entry{border:0;border-radius:8px;font-size:14px;color:var(--sub);padding:8px 10px;cursor:pointer;background:none}
+.mac-entry:hover,.mac-entry:focus-visible{color:var(--ink);background:var(--soft)}
+.mac-detail{margin:26px 0 0;color:var(--sub);font-size:14px;line-height:1.55}
+/* WebKit can suspend compositor animations when the window is occluded.
+   Keep form fields and navigation legible in the very first frame. */
+@keyframes mac-enter{from{opacity:.9;transform:translateX(4px)}to{opacity:1;transform:none}}
+main.in>:not(header){animation:mac-enter .18s ease-out}
+@media(prefers-reduced-motion:reduce){main.in>:not(header){animation:none!important}}

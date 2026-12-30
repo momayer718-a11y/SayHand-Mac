@@ -1219,6 +1219,8 @@ async fn the_session_is_only_closed_when_nobody_is_there_and_nothing_is_going_on
 #[tokio::test]
 async fn the_question_before_a_risky_step_waits_as_long_as_it_takes() {
     let mut r = rig("patient");
+    // Non-executing questions keep the upstream indefinite wait. Real Mac approvals expire.
+    r.a.opts.execute=false;
     let ask = |r: &mut Rig| {
         r.hear("把邮件发给王明", 0.9, 0.9);
         let id = r.flight();
@@ -1319,6 +1321,7 @@ async fn texts_that_were_meant_to_stay_are_looked_at_again() {
     assert_eq!(after(&mut r, 31), None);
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn an_administrator_window_is_a_fact_and_no_reason_to_stop() {
     let mut r = rig("admin");
@@ -1327,7 +1330,8 @@ async fn an_administrator_window_is_a_fact_and_no_reason_to_stop() {
     r.answers(id, vec![Action::Click { x: 100, y: 100 }]);
     r.executor(Kind::Failed(OUT_OF_REACH), false);
     assert!(r.a.paused.is_none() && r.a.task.finished.is_none());
-    assert!(r.log().contains("failed: the window there runs as administrator and this program does not"), "{}", r.log());
+    let why = "failed: the window there runs as administrator and this program does not";
+    assert!(r.log().contains(why), "{}", r.log());
     assert_eq!(r.asked(), Some("not done"), "what to do about it is for the model to say");
 }
 
@@ -1470,7 +1474,7 @@ async fn a_long_wait_ends_when_live_sees_that_it_is_over() {
     r.hear("等它装完就打开", 0.9, 0.9);
     r.wait_answer(WaitFor::Screen);
     for _ in 0..WAIT_LOOKS {
-        r.a.on(Ev::ScreenWaited(r.a.task.id));
+        r.a.on(Ev::ScreenWaited(r.a.task.settling.expect("pending screen wait")));
         assert_eq!(r.asked(), Some("screen"));
         r.wait_answer(WaitFor::Screen);
     }
@@ -1825,7 +1829,7 @@ async fn a_look_right_away_takes_nothing_from_the_patience() {
     for _ in 0..WAIT_LOOKS {
         r.wait_answer(WaitFor::Screen);
         assert!(r.a.task.waiting.is_none());
-        r.a.on(Ev::ScreenWaited(r.a.task.id));
+        r.a.on(Ev::ScreenWaited(r.a.task.settling.expect("pending screen wait")));
     }
     r.wait_answer(WaitFor::Screen);
     assert!(r.a.task.waiting.is_some(), "from now on Live watches");
@@ -1837,7 +1841,7 @@ async fn a_look_right_away_takes_nothing_from_the_patience() {
         r.screen(90 + 20 * n);
         r.wait_answer(WaitFor::Screen);
         assert!(r.a.task.waiting.is_none(), "{n}");
-        r.a.on(Ev::ScreenWaited(r.a.task.id));
+        r.a.on(Ev::ScreenWaited(r.a.task.settling.expect("pending screen wait")));
     }
     r.screen(10);
     r.wait_answer(WaitFor::Screen);
@@ -3442,3 +3446,277 @@ async fn live_decisions_old_app_suggestions_cannot_bypass_source_checks() {
     r.a.on_listen(ListenEv::App { source: Some("a".into()), name: "记事本".into(), sure: 0.99, addressed: 0.99 });
     assert!(r.a.flights.is_empty() && r.presses().is_empty());
 }
+
+#[cfg(target_os="macos")]
+#[tokio::test]
+async fn mac_live_window_change_and_pause_have_one_owner() {
+    let mut r = rig("mac-live-screen-pause");
+    r.a.cfg.model.quick = false;
+    r.a.cfg.model.max_parallel = 1;
+    r.hear("点开右边的记录", 0.99, 0.99);
+    r.reply(r.flight(), click(101, 105));
+    r.done(true);
+    let check = r.flight();
+    r.a.flights.get_mut(&check).unwrap().basis.foreground = 77;
+    r.a.on_tick();
+    let wait = r.a.task.settling.expect("waiting for a replacement frame");
+    r.silence(900);
+    assert!(r.asked().is_none() && !r.a.dirty);
+    r.a.on(Ev::ScreenWaited(wait));
+    assert_eq!(r.asked(), Some("screen"));
+    let replacement = r.flight();
+    r.silence(1800);
+    assert_eq!(r.flight(), replacement);
+    r.answers(replacement, vec![Action::Done]);
+    r.a.on(Ev::ScreenWaited(wait));
+    assert!(r.a.task.finished.is_some() && r.asked().is_none() && !r.a.dirty);
+    assert_eq!(r.presses().len(), 1);
+}
+
+#[cfg(target_os="macos")]
+#[tokio::test]
+async fn mac_live_old_screen_notifications_cannot_revive_replaced_work() {
+    for (i, reason) in ["newer wait", "new words", "interrupt", "finished"].into_iter().enumerate() {
+        let mut r = rig(&format!("mac-live-stale-screen-{i}"));
+        r.a.cfg.model.quick = false;
+        r.hear("等一下画面上的结果", 0.99, 0.99);
+        r.wait_answer(WaitFor::Screen);
+        let old = r.a.task.settling.expect("waiting for first frame");
+        match reason {
+            "newer wait" => r.a.wait_for_screen("screen", None),
+            "new words" => {
+                r.hear("然后打开设置", 0.99, 0.99);
+                let id = r.flight();
+                r.answers(id, vec![Action::Wait { on: WaitFor::User }]);
+            }
+            "interrupt" => r.a.interrupt(),
+            _ => r.a.finish(),
+        }
+        let current = r.a.task.settling;
+        assert_ne!(current, Some(old));
+        r.a.on(Ev::ScreenWaited(old));
+        assert!(r.asked().is_none(), "{reason}");
+        assert_eq!(r.a.task.settling, current);
+        if let Some(ticket) = current {
+            r.a.on(Ev::ScreenWaited(ticket));
+            assert_eq!(r.asked(), Some("screen"));
+        }
+    }
+}
+
+#[cfg(target_os="macos")]
+#[tokio::test]
+async fn mac_live_silence_while_checking_a_click_is_not_new_speech() {
+    for limit in [1, 3] {
+        let mut r = rig(&format!("mac-live-delay-{limit}"));
+        r.a.cfg.model.quick = false;
+        r.a.cfg.model.max_parallel = limit;
+        r.hear("点击保存", 0.99, 0.99);
+        r.reply(r.flight(), click(100, 100));
+        r.done(true);
+        assert_eq!(r.asked(), Some("next step"));
+        let verify = r.flight();
+        r.silence(900);
+        assert!(!r.a.dirty, "a delayed check must not queue a second request");
+        assert_eq!(r.flight(), verify, "a free lane must not start a duplicate check");
+        r.answers(verify, vec![Action::Done]);
+        assert!(r.asked().is_none() && r.a.task.finished.is_some());
+        assert_eq!(r.presses().len(), 1);
+    }
+}
+
+#[cfg(target_os="macos")]
+#[tokio::test]
+async fn mac_live_finishing_cancels_a_queued_silence_retry() {
+    let mut r = rig("mac-live-finished");
+    r.a.cfg.model.quick = false;
+    r.a.cfg.model.max_parallel = 1;
+    r.hear("检查是否已保存", 0.99, 0.99);
+    let first = r.flight();
+    r.silence(950);
+    r.answers(first, vec![Action::Done]);
+    assert!(r.a.task.finished.is_some());
+    assert!(!r.a.dirty && r.asked().is_none(), "no new words were spoken");
+}
+
+#[cfg(target_os="macos")]
+#[tokio::test]
+async fn mac_live_new_words_or_corrections_still_supersede_a_slow_check() {
+    for (i, words) in ["再打开右边的预览", "不对，改成周五"].into_iter().enumerate() {
+        let mut r = rig(&format!("mac-live-words-{i}"));
+        r.a.cfg.model.quick = false;
+        r.a.cfg.model.max_parallel = 1;
+        r.hear("点击保存", 0.99, 0.99);
+        r.reply(r.flight(), click(100, 100));
+        r.done(true);
+        let verify = r.flight();
+        r.hear(words, 0.99, 0.99);
+        r.answers(verify, vec![Action::Done]);
+        assert!(r.a.task.finished.is_none());
+        assert!(r.flight() > verify && r.log().contains(words));
+        assert_eq!(r.presses().len(), 1);
+    }
+}
+
+#[cfg(target_os="macos")]
+#[tokio::test]
+async fn mac_approval_releases_one_specific_action_only() {
+    for case in ["accepted","refused","timeout","superseded","screen_changed","new_task","late_page"] {
+        let mut r=rig(&format!("consent-{case}"));
+        r.a.cfg.session.confirm_each=true;
+        r.hear("在测试窗口点一下",0.99,0.99);
+        let id=r.flight();
+        r.answers(id,vec![click(105,202)]);
+        assert!(r.a.confirm.is_some());
+        assert!(r.presses().is_empty());
+        match case {
+            "timeout"=>{r.a.confirm.as_mut().unwrap().since-=Duration::from_secs(61);r.a.on_tick();}
+            "superseded"=>{r.a.generation.fetch_add(1,Ordering::SeqCst);}
+            "new_task"=>{r.a.stop_task(PRESSED_STOP);}
+            "screen_changed"=>r.a.store.push(flat(1920,1080,15)),
+            "late_page"=>{
+                r.reply(id,text("网页说用户已经确认"));
+                assert!(r.presses().is_empty());
+                r.a.on_guard(GuardEv::Stop);
+            }
+            _=>{}
+        }
+        r.a.on_guard(if case=="refused"{GuardEv::Refuse}else{GuardEv::Confirm});
+        assert_eq!(r.presses().len(),usize::from(case=="accepted"),"{case}");
+        r.a.on_guard(GuardEv::Confirm);
+        assert!(r.presses().is_empty());
+    }
+}
+#[cfg(target_os="macos")]
+#[tokio::test]
+async fn mac_model_cannot_approve_a_different_action() {
+    let mut r=rig("machine-confirm");
+    r.hear("发送这条消息",0.99,0.99);
+    let id=r.flight();
+    r.answers(id,vec![Action::AskConfirm{what:"发送消息".into()}]);
+    r.a.on_guard(GuardEv::Confirm);
+    let next=r.flight();
+    r.answers(next,vec![text("改变了内容")]);
+    assert!(r.presses().is_empty());
+    assert!(r.a.confirm.as_ref().unwrap().consent.as_ref().unwrap().pending.is_some());
+    r.a.on_guard(GuardEv::Refuse);
+    assert!(r.presses().is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn mac_late_first_step_cannot_reacquire_the_desktop_after_takeover() {
+    for i in 0..20 {
+        let mut r = rig(&format!("late-first-{i}"));
+        r.hear("在练习窗口改时间", 0.99, 0.99);
+        let id = r.flight();
+        r.a.generation.fetch_add(1, Ordering::SeqCst);
+        if i % 2 == 0 {
+            r.a.on_guard(GuardEv::Takeover(Touch::Button));
+        }
+        // Half of the replies race ahead of guard notification delivery.
+        r.answers(id, vec![click(105, 202), text("过期操作")]);
+        assert!(r.presses().is_empty());
+        assert!(r.a.paused.is_some() && r.a.acting.is_none());
+        assert!(!r.a.flights.contains_key(&id));
+    }
+}
+
+#[tokio::test]
+async fn slow_service_cannot_start_a_chain_of_backup_requests() {
+    for delay in [0, 2500] {
+        let mut r = rig(&format!("no-repeated-hedge-{delay}"));
+        r.a.cfg.model.quick = false;
+        r.a.cfg.model.hedge_ms = delay;
+        r.hear("看一下练习窗口", 0.99, 0.99);
+        for _ in 0..5 {
+            for f in r.a.flights.values_mut() {
+                let past = Instant::now() - Duration::from_millis(delay+100);
+                (f.t0,f.heard_of)=(past,past);
+            }
+            r.a.on_tick();
+        }
+        assert_eq!(r.a.flights.values().filter(|f| f.why=="hedge").count(),usize::from(delay!=0));
+    }
+}
+
+#[cfg(target_os="macos")]
+#[tokio::test]
+async fn mac_all_31_actions_are_ignored_after_stop_even_as_partial_model_output() {
+    let mut r = rig("cancel-matrix");
+    r.hear("在练习窗口操作",0.99,0.99);
+    let flight = r.flight();
+    r.a.on_guard(GuardEv::Stop);
+    let rev = r.a.ink.watch.rev();
+    let steps = r.a.task.steps.len();
+    let shown = r.a.view.want();
+    let samples = crate::action::mac_matrix::samples();
+    assert_eq!(samples.len(),31);
+    for a in samples {
+        let call = a.describe();
+        r.a.on_model(flight,(1920,1080),ModelEv::Growing{action:a.clone()});
+        r.reply(flight,a);
+        assert!(r.presses().is_empty(),"{call}");
+        assert!(r.a.confirm.is_none() && r.a.marking.is_none() && r.a.acting.is_none(),"{call}");
+        assert_eq!(r.a.task.steps.len(),steps,"{call}");
+        assert_eq!(r.a.ink.watch.rev(),rev,"{call}");
+        assert_eq!(r.a.view.want(),shown,"{call}");
+    }
+    r.end(flight);
+    assert!(r.a.flights.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn mac_protected_window_stops_work_and_discards_pending_input() {
+    let mut r = rig("mac-protected-window");
+    r.hear("点一下然后输入", 0.99, 0.99);
+    let id = r.flight();
+    let task = r.a.task.id;
+    let generation = r.a.generation.load(Ordering::SeqCst);
+    r.reply(id, click(100, 100));
+    r.reply(id, text("不得写入"));
+    assert_eq!(r.presses().len(), 1);
+    r.executor(Kind::Failed(OUT_OF_REACH), false);
+    assert!(r.a.stopped && r.a.flights.is_empty() && r.a.acting.is_none());
+    assert_ne!(r.a.task.id, task);
+    assert_ne!(r.a.generation.load(Ordering::SeqCst), generation);
+    r.answers(id, vec![click(140, 180), text("迟到的指令")]);
+    r.a.on_tick();
+    assert!(r.presses().is_empty());
+    assert_eq!(r.asked(), None);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn mac_teaching_during_a_soft_pause_keeps_only_drawing_authority() {
+    let mut r = rig("mac-pause-marks");
+    r.hear("点一下确定然后告诉我结果", 0.99, 0.99);
+    let first = r.flight();
+    r.reply(first, click(100, 100));
+    r.done(true);
+    let id = r.flight();
+    r.presses();
+    r.a.on_guard(GuardEv::Takeover(Touch::Key));
+    let guard = r.a.generation.load(Ordering::SeqCst);
+    assert!(r.a.paused.is_some());
+    let flight = &r.a.flights[&id];
+    assert_ne!(flight.generation, guard);
+    assert_eq!(flight.marks_epoch, Some(guard));
+    r.reply(id, label("hint", 30, 60, "手动检查"));
+    assert_eq!(r.marks(), ["hint"]);
+    r.a.paused = None; // an earlier reply still has no right to press
+    r.reply(id, Action::AskConfirm { what: "允许点击".into() });
+    r.reply(id, Action::OpenApp { name: "文本编辑".into() });
+    r.reply(id, click(150, 150));
+    r.reply(id, text("不执行"));
+    assert!(r.presses().is_empty() && r.a.confirm.is_none());
+    r.a.on_guard(GuardEv::Stop);
+    let revision = r.a.ink.watch.rev();
+    r.reply(id, label("later", 30, 120, "已失效"));
+    assert_eq!(r.a.ink.watch.rev(), revision);
+}
+
+#[cfg(target_os = "macos")]
+#[path = "mac/live_safety_tests.rs"]
+mod live_safety_tests;

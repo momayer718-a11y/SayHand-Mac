@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "SayHand 用麦克风接收指令。语音会发给你配置的服务，也可改用文字。";
+"NSScreenCaptureUsageDescription" = "SayHand 用屏幕图像定位目标。会话中需要的画面将发给你配置的视觉服务。";

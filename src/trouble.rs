@@ -8,6 +8,8 @@ use crate::ui::t;
 pub enum Trouble {
     /// The key is not accepted.
     Key(Api),
+    /// A restricted key lacks a permission required by this endpoint.
+    Scope(Api),
     /// There is no money left on the account.
     Money(Api),
     /// What the ChatGPT plan allows is used up.
@@ -55,6 +57,7 @@ impl Trouble {
             _ if has(&["login", "已退出登录", "登录被拒绝"]) => Self::Login,
             _ if has(&["insufficient_quota", "credit_balance", "spend_limit", "insufficient balance", "exceeded your current quota", "billing_hard_limit", "余额不足"]) || code("402") => Self::Money(api),
             _ if has(&["country, region", "unsupported_country"]) => Self::Region(api),
+            _ if has(&["missing_scope", "missing scopes:", "missing required scope"]) => Self::Scope(api),
             _ if has(&["invalid_api_key", "incorrect api key", "authentication fails", "已在设置中断开", "不是有效的 key"]) || code("401") => Self::Key(api),
             _ if has(&["rate_limit", "overloaded", "server is busy", "server_error"]) || ["429", "500", "502", "503", "529"].iter().any(|n| code(n)) => Self::Busy(api),
             _ if has(&["error sending request", "dns", "connect", "timed out", "os error", "超时", "连接", "中断", "无响应"]) => {
@@ -66,13 +69,14 @@ impl Trouble {
 
     /// Asking again does not help: the user has to do something first.
     pub fn lasts(self) -> bool {
-        matches!(self, Self::Key(_) | Self::Money(_) | Self::Used | Self::Login | Self::Region(_))
+        matches!(self, Self::Key(_) | Self::Scope(_) | Self::Money(_) | Self::Used | Self::Login | Self::Region(_))
     }
 
     pub fn text(self) -> String {
         let who = |a: Api| if a == Api::DeepSeek { "DeepSeek" } else { "OpenAI" };
         match self {
             Self::Key(a) => format!("{} {}", who(a), t("API Key 无效", "API key is invalid")),
+            Self::Scope(a) => format!("{} {}", who(a), t("API Key 权限不足", "API key lacks permissions")),
             Self::Money(a) => t(format!("{} 余额不足", who(a)), format!("{} balance is empty", who(a))),
             Self::Used => t("ChatGPT 额度已用完", "ChatGPT usage limit reached").into(),
             Self::Login => t("ChatGPT 登录已失效", "ChatGPT sign-in has expired").into(),
@@ -89,7 +93,7 @@ impl Trouble {
 
     pub fn cure(self) -> Option<Cure> {
         Some(match self {
-            Self::Key(_) | Self::Login | Self::Region(_) => Cure::Settings("account"),
+            Self::Key(_) | Self::Scope(_) | Self::Login | Self::Region(_) => Cure::Settings("account"),
             Self::Money(Api::DeepSeek) => Cure::Web("pay-deepseek"),
             Self::Money(_) => Cure::Web("pay-api"),
             Self::Used => Cure::Web("usage"),
@@ -112,6 +116,9 @@ impl Trouble {
 }
 
 /// Whether Windows has a connection to anywhere.
+#[cfg(target_os="macos")]
+fn online() -> bool { cfg!(test) || crate::mac::online() }
+#[cfg(windows)]
 fn online() -> bool {
     #[link(name = "wininet")]
     unsafe extern "system" {
@@ -124,6 +131,16 @@ fn online() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_scope_is_neither_a_bad_key_nor_a_transient_network_error() {
+        for msg in ["HTTP 401: missing_scope", "Missing scopes: api.decisions.write", "connection closed: missing required scope"] {
+            let error = Trouble::of(msg, Api::OpenAi).unwrap();
+            assert_eq!(error, Trouble::Scope(Api::OpenAi));
+            assert!(error.lasts());
+            assert_eq!(error.cure(), Some(Cure::Settings("account")));
+        }
+    }
 
     #[test]
     fn errors_are_told_apart() {
@@ -150,7 +167,7 @@ mod tests {
 
     #[test]
     fn the_words_fit_beside_the_ball() {
-        for w in [Trouble::Key(Api::DeepSeek), Trouble::Region(Api::OpenAi), Trouble::Silent, Trouble::Budget] {
+        for w in [Trouble::Key(Api::DeepSeek), Trouble::Scope(Api::OpenAi), Trouble::Region(Api::OpenAi), Trouble::Silent, Trouble::Budget] {
             assert!(w.text().chars().count() < 40 && !w.text().contains(['。', '，']));
             assert_eq!(w.cure().is_none(), w.button().is_empty());
         }

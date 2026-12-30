@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -101,8 +102,14 @@ const LARGE: u64 = 1 << 20;
 /// Replace the entries of each past day by one line with their sum. The totals the limits rely on stay the same. Left alone while another
 /// process has the ledger open.
 fn sum_up(path: &Path, today: &str) -> Result<()> {
+    #[cfg(windows)]
     const SHARE_READ: u32 = 1;
     let mut text = String::new();
+    #[cfg(unix)]
+    let mut file = File::open(path)?;
+    #[cfg(unix)]
+    file.try_lock()?;
+    #[cfg(windows)]
     let mut file = OpenOptions::new().read(true).share_mode(SHARE_READ).open(path)?;
     file.read_to_string(&mut text)?;
     let (mut days, mut rest) = (std::collections::BTreeMap::<String, (f64, u64)>::new(), String::new());
@@ -126,12 +133,8 @@ fn sum_up(path: &Path, today: &str) -> Result<()> {
 }
 
 impl Ledger {
-    pub fn open(path: &Path, budget: Budget, price: Price) -> Result<Self> {
-        let day = today();
-        if path.metadata().is_ok_and(|m| m.len() > LARGE) {
-            // it only takes more space if this does not work
-            let _ = sum_up(path, &day);
-        }
+    pub(crate) fn amounts(path:&Path)->(f64,f64){
+        let day=today();
         let (mut total, mut spent_today) = (0.0, 0.0);
         if let Ok(s) = std::fs::read_to_string(path) {
             for v in s.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
@@ -142,7 +145,19 @@ impl Ledger {
                 }
             }
         }
+        (total,spent_today)
+    }
+
+    pub fn open(path: &Path, budget: Budget, price: Price) -> Result<Self> {
+        let day = today();
+        if path.metadata().is_ok_and(|m| m.len() > LARGE) {
+            // it only takes more space if this does not work
+            let _ = sum_up(path, &day);
+        }
+        let (total,spent_today)=Self::amounts(path);
         let file = OpenOptions::new().create(true).append(true).open(path)?;
+        #[cfg(unix)]
+        file.lock_shared()?;
         let inner = Inner { file, total, today: spent_today, day, held: 0.0, run: 0.0, by: HashMap::new(), worth: 0.0 };
         Ok(Self { inner: Arc::new(Mutex::new(inner)), budget, price, plan: false })
     }

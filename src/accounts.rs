@@ -226,7 +226,10 @@ impl Accounts {
         fit_to(&mut now, has);
         let mic = &cfg.audio.microphone;
         // the settings may name only a part of it
-        let mic = mics.iter().find(|m| !mic.is_empty() && m.to_lowercase().contains(&mic.to_lowercase())).unwrap_or(mic);
+        let mic = if mic.is_empty() { mic } else {
+            let names = mics.iter().map(String::as_str).collect::<Vec<_>>();
+            crate::audio::select_microphone(&names, mic).ok().and_then(|i| mics.get(i)).unwrap_or(mic)
+        };
         let mut rows = vec![gives("use", "model", if cfg.provider.api == Api::DeepSeek { "deepseek" } else { "gpt" }, [["gpt", "GPT"], ["deepseek", "DeepSeek"]])];
         if cfg.provider.api == Api::OpenAi {
             rows.push(gives("speed", "speed", if [FAST, "priority"].contains(&cfg.provider.tier.as_str()) { "fast" } else { "normal" }, [["normal", "normal"], ["fast", "quick"]]));
@@ -247,31 +250,41 @@ impl Accounts {
                 "key": cfg.hotkeys.talk, "name": keys::pretty(&cfg.hotkeys.talk),
                 "mic": mic, "mics": mics,
             },
-            "prefs": {"lines": memory::lines(&self.preferences()).collect::<Vec<_>>(), "most": memory::MOST, "log": Self::memory().is_ok_and(|m| m.any())},
+            "prefs": {"lines": memory::lines(&self.preferences()).collect::<Vec<_>>(), "most": memory::MOST, "log": self.memory().is_ok_and(|m| m.any())},
         })
     }
 
     /// What is known about the user. How long records are kept makes no difference here.
-    fn memory() -> Result<Memory> {
-        Memory::usual(0).context(NO_HOME)
+    fn memory(&self) -> Result<Memory> {
+        #[cfg(windows)]
+        return Memory::usual(0).context(NO_HOME);
+        #[cfg(target_os="macos")]
+        {
+            let cfg = Config::load(&self.0.settings(), None, None)?.beside(&self.0.0);
+            let auth = match cfg.provider.auth {
+                AuthMode::ApiKey => crate::auth::Auth::Key(cfg.key(&cfg.provider.key_env)?),
+                AuthMode::Chatgpt => crate::auth::Auth::Plan(chatgpt::Plan::open()?),
+            };
+            Memory::profile(&self.0.0,&cfg.provider,&auth,0)
+        }
     }
 
     /// The user's own preferences, one in each line.
     pub fn preferences(&self) -> String {
-        Self::memory().map(|m| m.preferences()).unwrap_or_default()
+        self.memory().map(|m| m.preferences()).unwrap_or_default()
     }
 
     /// Whoever is at work reads them again before the next step. Empty: there are none any more.
     pub fn set_preferences(&self, text: &str) -> Result<()> {
-        Self::memory()?.set_preferences(text)
+        self.memory()?.set_preferences(text)
     }
 
     /// Delete what was done on the days before and today; whoever is at work forgets it, too.
     pub fn clear_history(&self) -> Result<()> {
-        Self::memory()?.clear()
+        self.memory()?.clear()
     }
 
-    fn write(&self, lines: Lines) -> Result<()> {
+    pub(crate) fn write(&self, lines: Lines) -> Result<()> {
         let path = self.0.settings();
         let mut all = read_text(&path)?;
         for (section, key, value) in lines {
@@ -281,6 +294,11 @@ impl Accounts {
     }
 
     pub fn set(&self, id: &str, value: &str) -> Result<()> {
+        #[cfg(target_os="macos")]
+        if id=="key" {
+            let k=self.config().hotkeys;
+            crate::mac::shortcuts::validate(&k.toggle,&k.confirm,value).map_err(anyhow::Error::msg)?;
+        }
         if id == "gpt" && let Some(who) = Who::named(value).filter(|w| *w != Who::DeepSeek) {
             return self.write(self.switch(who));
         }
@@ -307,7 +325,16 @@ impl Accounts {
 
     /// Try the key, keep it, and use it. `to`: "voice", only to hear the user, "open", the same, and all the time. The error is for the page.
     pub async fn connect(&self, who: Who, key: &str, to: &str) -> Result<(), String> {
+        #[cfg(windows)]
         let p = self.config().named(who.api().name())?;
+        #[cfg(target_os = "macos")]
+        let p = {
+            let cfg = Config::load(&self.0.settings(), None, None)
+                .map_err(|_| t("请先检查设置文件", "Check your settings file").to_owned())?;
+            let p = cfg.named(who.api().name())?;
+            crate::mac::endpoints::account(&p, who.api())?;
+            p
+        };
         let sane = Key::from(&p.key_env, key).map_err(|_| t(BAD_KEY.0, BAD_KEY.1))?;
         try_key(&p, &sane).await?;
         let keep = || -> Result<()> {
@@ -344,12 +371,14 @@ impl Accounts {
     pub async fn balance(&self) -> Option<String> {
         let cfg = self.config();
         let p = cfg.named(DEEPSEEK).ok()?;
+        #[cfg(target_os = "macos")]
+        crate::mac::endpoints::account(&p, Api::DeepSeek).ok()?;
         let r = client().ok()?.get(p.at("user/balance")).header("authorization", cfg.key(&p.key_env).ok()?.bearer()).send().await.ok()?;
         left(&serde_json::from_str(&r.text().await.ok()?).ok()?)
     }
 }
 
-const NO_HOME: &str = "USERPROFILE?";
+const NO_HOME: &str = "无法访问用户配置目录 / Home directory unavailable";
 const BAD_KEY: (&str, &str) = ("API Key 无效", "Invalid API key");
 const NO_LINE: (&str, &str) = ("无法连接", "Can’t connect");
 
@@ -430,7 +459,7 @@ mod tests {
         let mics = ["麦克风阵列 (Realtek)", "耳机"].map(String::from);
         let rows = |s: &Value| s["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         let s = a.state(&mics);
-        assert_eq!((rows(&s), &s["talk"]["mode"], &s["talk"]["name"]), (vec!["use".into(), "speed".into(), "pointer".into()], &json!("key"), &json!("F8")));
+        assert_eq!((rows(&s), &s["talk"]["mode"], &s["talk"]["name"]), (vec!["use".into(), "speed".into(), "pointer".into()], &json!("key"), &json!(if cfg!(target_os="macos"){crate::keys::pretty("right_alt")}else{"F8".into()})));
         a.set("mic", "realtek").unwrap();
         a.set("use", "deepseek").unwrap();
         a.set("mode", "open").unwrap();

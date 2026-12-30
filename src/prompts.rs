@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 pub const SETTINGS: &str = "settings.toml";
 /// What every setting does, in both languages, for the user's own AI. Written anew with every version: there is nothing in them to change.
-pub const GUIDES: [Text; 2] = [("设置说明.md", include_str!("../defaults/设置说明.md")), ("SETTINGS.md", include_str!("../defaults/SETTINGS.md"))];
+pub const GUIDES: [Text; 2] = [("设置说明.md", include_str!(concat!(env!("SAYHAND_DEFAULTS"),"/设置说明.md"))), ("SETTINGS.md", include_str!(concat!(env!("SAYHAND_DEFAULTS"),"/SETTINGS.md")))];
 const PROMPTS: &str = "prompts";
 const ORIGINALS: &str = "defaults";
 
@@ -17,13 +17,13 @@ pub const LIVE: &str = "live";
 type Text = (&'static str, &'static str);
 
 macro_rules! originals {
-    ($folder:literal: $($name:literal),*) => { [$(($name, include_str!(concat!("../defaults/prompts/", $folder, "/", $name)))),*] };
+    ($folder:literal: $($name:literal),*) => { [$(($name, include_str!(concat!(env!("SAYHAND_DEFAULTS"), "/prompts/", $folder, "/", $name)))),*] };
 }
 
 const FOR_OPENAI: [Text; 4] = originals!["openai": "system.md", "quick.md", "tools.toml", "notes.toml"];
 const FOR_DEEPSEEK: [Text; 4] = originals!["deepseek": "system.md", "quick.md", "tools.toml", "notes.toml"];
 const FOR_LIVE: [Text; 3] = originals!["live": "watch.md", "listen.md", "questions.toml"];
-const SETTINGS_TEXT: &str = include_str!("../defaults/settings.toml");
+const SETTINGS_TEXT: &str = include_str!(concat!(env!("SAYHAND_DEFAULTS"),"/settings.toml"));
 
 /// Parts of the prompts that are sent only in certain cases, by the names they have in the files.
 const SMALL: &str = "small_image";
@@ -240,6 +240,13 @@ pub struct Home(pub PathBuf);
 
 impl Home {
     /// The one the program lies in.
+    #[cfg(target_os="macos")]
+    pub fn of_the_program() -> Result<Self> {
+        let dir = crate::mac::home().context("缺少 HOME")?;
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+    #[cfg(windows)]
     pub fn of_the_program() -> Result<Self> {
         let exe = std::env::current_exe().context("无法确定程序所在目录")?;
         Ok(Self(exe.parent().context("无法确定程序所在目录")?.into()))
@@ -353,7 +360,11 @@ pub fn read_text(path: &Path) -> Result<String> {
 pub fn write_text(path: &Path, text: &str) -> Result<()> {
     std::fs::create_dir_all(path.parent().expect("a file in a folder"))?;
     // the mark at the start tells every editor how the letters are written
-    std::fs::write(path, format!("\u{feff}{}", text.replace('\n', "\r\n"))).with_context(|| format!("无法写入 {}", path.display()))
+    let body=format!("\u{feff}{}",text.replace('\n',"\r\n"));
+    #[cfg(target_os="macos")]
+    return crate::mac::storage::save(path,body.as_bytes());
+    #[cfg(windows)]
+    std::fs::write(path,body).with_context(||format!("无法写入 {}",path.display()))
 }
 
 #[cfg(test)]

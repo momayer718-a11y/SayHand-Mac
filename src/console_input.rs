@@ -1,7 +1,9 @@
 //! What the user types into the terminal instead of saying it. The terminal delivers every key, and the line shows up in the one at the
 //! bottom, where our own output cannot tear it apart.
 use std::io::BufRead;
+#[cfg(windows)]
 use windows::Win32::Foundation::HANDLE;
+#[cfg(windows)]
 use windows::Win32::System::Console::*;
 
 #[derive(Debug, PartialEq)]
@@ -48,6 +50,12 @@ impl Editor {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[path = "mac/console_input.rs"]
+mod native;
+#[cfg(windows)]
+mod native {
+use super::*;
 /// The terminal as it was, put back when this goes.
 pub struct Terminal(HANDLE, CONSOLE_MODE);
 
@@ -96,6 +104,9 @@ pub fn start(on: impl Fn(Typed) + Send + 'static) -> Option<Terminal> {
     Some(Terminal(h, old))
 }
 
+
+}
+pub use native::start;
 #[cfg(test)]
 mod tests {
     use super::*;

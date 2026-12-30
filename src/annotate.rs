@@ -15,6 +15,7 @@ pub type P = (f32, f32);
 pub type Rf = [f32; 4];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(target_os="macos", derive(serde::Serialize))]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 pub const INK: Rgb = Rgb(124, 92, 255);
@@ -271,6 +272,7 @@ pub struct Mark {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(target_os="macos", derive(serde::Serialize))]
 pub enum Draw {
     Fill { rect: Rf, ellipse: bool, color: Rgb, alpha: f32 },
     Stroke { points: Vec<P>, width: f32, color: Rgb, alpha: f32 },

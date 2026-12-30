@@ -3,8 +3,11 @@
 use crate::config;
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
+#[cfg(any(test,windows))]
+use std::fs::OpenOptions;
 use std::io::Write;
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -48,7 +51,11 @@ impl Out {
         if self.written > 0 && self.written + line.len() as u64 > self.most {
             self.part += 1;
             match File::create(self.dir.join(self.name())) {
-                Ok(f) => (self.file, self.written) = (f, 0),
+                Ok(f) => {
+                    #[cfg(unix)]
+                    let _ = f.lock_shared();
+                    (self.file, self.written) = (f, 0);
+                }
                 Err(_) => self.part -= 1,
             }
             self.tidy();
@@ -75,6 +82,8 @@ impl Log {
         std::fs::create_dir_all(dir)?;
         let stem = format!("run-{}-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"), std::process::id());
         let file = File::create(dir.join(format!("{stem}.jsonl")))?;
+        #[cfg(unix)]
+        file.lock_shared()?;
         let out = Out { file, dir: dir.into(), stem, part: 1, written: 0, most: PART, keep_days: 0, max_total: 0, tidied: Instant::now() };
         Ok(Self { out: Arc::new(Mutex::new(out)), t0: Instant::now(), audio0: Arc::default(), text, thoughts: false })
     }
@@ -139,6 +148,11 @@ fn is_run_log(name: &str) -> bool {
 }
 
 /// Some process has it open for writing.
+#[cfg(unix)]
+fn in_use(path: &Path) -> bool {
+    !File::open(path).is_ok_and(|f| f.try_lock().is_ok())
+}
+#[cfg(windows)]
 fn in_use(path: &Path) -> bool {
     const SHARE_READ_AND_DELETE: u32 = 1 | 4;
     OpenOptions::new().read(true).share_mode(SHARE_READ_AND_DELETE).open(path).is_err()
@@ -222,6 +236,8 @@ mod tests {
         let d = folder("busy");
         file(&d, "run-20261201-000001-7.jsonl", 1000, 30);
         let open = OpenOptions::new().append(true).open(d.join("run-20261201-000001-7.jsonl")).unwrap();
+        #[cfg(unix)]
+        open.lock_shared().unwrap();
         tidy(&d, 14, 1);
         assert_eq!(names(&d).len(), 1);
         drop(open);

@@ -74,6 +74,11 @@ pub enum Lang {
 
 impl Lang {
     /// What Windows shows its own windows in. Whoever does not read Chinese gets English.
+    #[cfg(target_os="macos")]
+    fn of_windows() -> Self {
+        if cfg!(test) || crate::mac::chinese() { Self::Zh } else { Self::En }
+    }
+    #[cfg(windows)]
     fn of_windows() -> Self {
         #[link(name = "kernel32")]
         unsafe extern "system" {
@@ -95,7 +100,10 @@ impl Lang {
 
 section!(App { language: Language = Language::Auto, proxy: String = String::new() });
 section!(Memory { keep_days: u32 = 7 });
+#[cfg(windows)]
 section!(Hotkeys { toggle: String = "ctrl+alt+shift+f9".into(), confirm: String = "ctrl+alt+shift+enter".into(), talk: String = "f8".into() });
+#[cfg(target_os="macos")]
+section!(Hotkeys { toggle: String = "ctrl+option+cmd+s".into(), confirm: String = "ctrl+option+cmd+enter".into(), talk: String = "right_alt".into() });
 section!(Audio { microphone: String = String::new() });
 section!(Mouse { size: u32 = 20, rest_s: f64 = 4.0, speed: Speed = Speed::Fast, still_ms: u64 = 50, patience_ms: u64 = 2000, stroke_ms: u64 = 60 });
 section!(Model { provider: String = OPENAI.into(), session: bool = true, quick: bool = true, film: bool = true, max_parallel: usize = 3, hedge_ms: u64 = 2500 });
@@ -211,7 +219,7 @@ pub fn at(url: &str, path: &str) -> String {
 
 impl Provider {
     /// As the program is delivered.
-    fn of(api: Api) -> Self {
+    pub(crate) fn of(api: Api) -> Self {
         let s = String::from;
         match api {
             Api::OpenAi => Self {
@@ -297,7 +305,7 @@ impl Budget {
     }
 }
 section!(Screen { stop_button: bool = true, fps: u32 = 30, jpeg_quality: u8 = 85, quiet_ms: u64 = 150, first_change_ms: u64 = 350, max_settle_ms: u64 = 1500 });
-section!(Session { ask_first: bool = true, away_s: u64 = 1800, task_clear_s: u64 = 45, go_on_s: f64 = 3.0, wait_screen_s: u64 = 600 });
+section!(Session { confirm_each: bool = false, ask_first: bool = true, away_s: u64 = 1800, task_clear_s: u64 = 45, go_on_s: f64 = 3.0, wait_screen_s: u64 = 600 });
 section!(Log { dir: String = "logs".into(), text: bool = false, thoughts: bool = false, keep_days: u64 = 14, max_total_mb: u64 = 200 });
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -332,6 +340,11 @@ impl Config {
     /// Files and folders named in the settings, seen from the folder these are in.
     pub fn beside(mut self, dir: &Path) -> Self {
         self.log.dir = dir.join(&self.log.dir).to_string_lossy().into_owned();
+        #[cfg(target_os="macos")]
+        if crate::mac::home().as_deref()==Some(dir) && std::path::Path::new(&self.log.dir) == dir.join("logs")
+            && std::env::var_os("SAYHAND_HOME").is_none() && let Some(root)=std::env::var_os("HOME") {
+            self.log.dir = std::path::PathBuf::from(root).join("Library/Logs/SayHand").to_string_lossy().into_owned();
+        }
         self.env_file = dir.join(".env");
         self
     }
@@ -352,13 +365,15 @@ impl Config {
 
     /// As the program is delivered.
     pub fn delivered() -> Self {
-        Self::parse(include_str!("../defaults/settings.toml"), None).and_then(|c| c.settle(None)).expect("the settings that come with the program")
+        Self::parse(include_str!(concat!(env!("SAYHAND_DEFAULTS"),"/settings.toml")), None).and_then(|c| c.settle(None)).expect("the settings that come with the program")
     }
 
     /// `provider`, `auth`: what the command line says, whatever is in the file.
     pub fn load(path: &Path, provider: Option<&str>, auth: Option<AuthMode>) -> Result<Self> {
         let text = read_text(path)?;
         let c = Self::parse(&text, provider).and_then(|c| c.settle(auth));
+        #[cfg(target_os = "macos")]
+        let c = c.and_then(|c| crate::mac::endpoints::check(&c).map(|_| c));
         c.or_else(|e| bail!("{}\n{}", path.display(), e.trim_end()))
     }
 
@@ -486,6 +501,9 @@ impl Config {
 
     /// What can be read, but cannot work.
     fn check(&self) -> Result<(), String> {
+        if [self.budget.daily_usd,self.budget.total_usd].iter().any(|v|!v.is_finite()||*v<0.0){
+            return Err("[budget] 上限需为非负金额".into());
+        }
         let (b, live, transcriber) = (&self.provider, self.duplex(), self.transcriber()?);
         let section = format!("[provider.{}]", b.name);
         if self.hears_all() && b.api != Api::DeepSeek {
@@ -552,6 +570,8 @@ impl Config {
             return Err("[model] max_parallel 至少为 1".into());
         }
         let k = &self.hotkeys;
+        #[cfg(target_os="macos")]
+        crate::mac::shortcuts::validate(&k.toggle,&k.confirm,&k.talk)?;
         for (name, combo) in [("toggle", &k.toggle), ("confirm", &k.confirm)] {
             crate::keys::Combo::parse(combo).map_err(|_| format!("[hotkeys] {name} = \"{combo}\" 含有未知按键，格式如 \"ctrl+alt+shift+f9\""))?;
         }
@@ -680,7 +700,7 @@ mod tests {
     /// What the file says is what counts without it: for each provider, for its listener and for whoever writes down speech.
     #[test]
     fn example_file_matches_defaults() {
-        let text = include_str!("../defaults/settings.toml");
+        let text = include_str!(concat!(env!("SAYHAND_DEFAULTS"),"/settings.toml"));
         for provider in [OPENAI, DEEPSEEK] {
             let file = Config::parse(text, Some(provider)).unwrap().settle(None).unwrap();
             let bare = read(&format!("[model]\nprovider = \"{provider}\"")).unwrap();
@@ -721,7 +741,7 @@ mod tests {
     /// What is different for OpenAI must not be on in the delivered file, or it would not be different; and the file says both values.
     #[test]
     fn the_delivered_file_leaves_open_what_is_different_for_openai() {
-        let text = include_str!("../defaults/settings.toml");
+        let text = include_str!(concat!(env!("SAYHAND_DEFAULTS"),"/settings.toml"));
         let (all, lines) = (entries(text), text.lines().collect::<Vec<_>>());
         let made = |text: &str| format!("{:?}", read(&with_line(text, "model", "provider", "\"deepseek\"").unwrap()).unwrap());
         let mut n = 0;
@@ -750,7 +770,7 @@ mod tests {
 
     #[test]
     fn an_update_does_not_change_how_the_user_talks() {
-        let new = include_str!("../defaults/settings.toml").replace("\r\n", "\n");
+        let new = include_str!(concat!(env!("SAYHAND_DEFAULTS"),"/settings.toml")).replace("\r\n", "\n");
         let talks = |text: &str| [OPENAI, DEEPSEEK].map(|p| read(text).unwrap().named(p).unwrap().live);
         assert_eq!(talks(&new), ["", ""], "whoever is new holds a key");
         let old = "[provider.openai]\nmodel = \"m\"\nlive = \"gpt-live-1.2\"\n[provider.deepseek]\nlive = \"\"\n";
@@ -765,7 +785,7 @@ mod tests {
 
     #[test]
     fn one_line_is_changed_and_the_rest_stays() {
-        let text = include_str!("../defaults/settings.toml").replace("\r\n", "\n");
+        let text = include_str!(concat!(env!("SAYHAND_DEFAULTS"),"/settings.toml")).replace("\r\n", "\n");
         let other = with_line(&text, "provider.openai", "tier", "\"default\"").unwrap();
         assert_eq!((read(&text).unwrap().provider.tier.as_str(), read(&other).unwrap().provider.tier.as_str()), (FAST, STANDARD));
         let differs: Vec<_> = text.lines().zip(other.lines()).filter(|(a, b)| a != b).collect();
@@ -802,7 +822,7 @@ mod tests {
     fn one_language_for_everything_the_user_reads() {
         assert_eq!((read("").unwrap().app.language, read("").unwrap().lang()), (Language::Auto, Lang::Zh));
         for (name, lang) in [("zh", Lang::Zh), ("en", Lang::En)] {
-            let c = read(&with_line(include_str!("../defaults/settings.toml"), "app", "language", &format!("\"{name}\"")).unwrap()).unwrap();
+            let c = read(&with_line(include_str!(concat!(env!("SAYHAND_DEFAULTS"),"/settings.toml")), "app", "language", &format!("\"{name}\"")).unwrap()).unwrap();
             assert_eq!((c.app.language.name(), c.lang(), c.lang().name()), (name, lang, name));
         }
         assert_eq!((Lang::Zh.pick("好", "ok"), Lang::En.pick("好", "ok")), ("好", "ok"));
@@ -860,7 +880,7 @@ mod tests {
         assert_eq!(["fast", "balanced", "slow", "deliberate"].map(speed), [Speed::Fast, Speed::Fast, Speed::Slow, Speed::Slow]);
         assert_eq!(Config::default().mouse.speed, Speed::Fast);
         // whoever never touched it gets the new line with the next version
-        let now = renew("[mouse]\nspeed = \"balanced\"\n", "[mouse]\nspeed = \"balanced\"\n", include_str!("../defaults/settings.toml"));
+        let now = renew("[mouse]\nspeed = \"balanced\"\n", "[mouse]\nspeed = \"balanced\"\n", include_str!(concat!(env!("SAYHAND_DEFAULTS"),"/settings.toml")));
         assert!(now.contains("speed = \"fast\""), "{now}");
     }
 
@@ -901,7 +921,10 @@ mod tests {
             assert!(wrong(&format!("[hotkeys]\ntalk = \"{key}\"")).contains("talk"), "{key}");
         }
         // whole numbers may be written where fractions are possible
-        std::fs::write(&path, "\u{feff}[mouse]\r\nrest_s = 2\r\n[budget]\r\ndaily_usd = 0\r\n[hotkeys]\r\ntalk = \"pause\"").unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(wrong("[hotkeys]\ntalk = \"pause\"").contains("talk"));
+        let talk = if cfg!(target_os = "macos") { "right_alt" } else { "pause" };
+        std::fs::write(&path, format!("\u{feff}[mouse]\r\nrest_s = 2\r\n[budget]\r\ndaily_usd = 0\r\n[hotkeys]\r\ntalk = \"{talk}\"")).unwrap();
         assert_eq!(Config::load(&path, None, None).unwrap().mouse.rest_s, 2.0);
         assert_eq!(Config::load(&path, Some("DeepSeek"), None).unwrap().provider.name, "deepseek");
         assert_eq!(Config::load(&path, None, Some(AuthMode::Chatgpt)).unwrap().provider.auth, AuthMode::Chatgpt);

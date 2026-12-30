@@ -281,6 +281,9 @@ impl Agent {
     }
 
     pub(super) fn talk_begins(&mut self, typed: bool, held: Option<oneshot::Sender<()>>, words: Option<Result<String, String>>) -> u64 {
+        // The simulator also supports a typed or push-to-talk first command.
+        // Without a Live audio packet its initial timed scene would never start.
+        if self.opts.sim.is_some() { self.log.audio_started(); }
         let id = self.next_id();
         self.talks.push_back(Talk { id, since: Instant::now(), typed, held, open: false, words, so_far: String::new(), passed: String::new(), stop: None });
         id

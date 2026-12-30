@@ -1,14 +1,21 @@
 //! The lowest layer: single mouse and keyboard events. `RealInput` is the only place in the program that calls SendInput.
 use crate::action::Action;
+#[cfg(windows)]
 use crate::keys::{ALT, CTRL, SHIFT, WIN, extended};
 use crate::sim::Sim;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT};
+#[cfg(windows)]
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+#[cfg(windows)]
 use windows::Win32::System::SystemInformation::GetTickCount;
+#[cfg(windows)]
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
@@ -23,6 +30,9 @@ pub enum Button {
 
 /// The pointer here is the user's own one. Every call returns false when Windows refused the event (for example the target window runs as administrator).
 pub trait InputSink: Send {
+    /// Bind native input to the exact authorization and foreground window of this job.
+    fn scope(&mut self, _generation:u64, _foreground:u64) {}
+    fn strict_focus(&self) -> bool { false }
     fn cursor(&self) -> (i32, i32);
     fn move_to(&mut self, x: i32, y: i32) -> bool;
     fn button(&mut self, b: Button, down: bool) -> bool;
@@ -52,12 +62,20 @@ pub trait InputSink: Send {
     /// Called after a whole action went through.
     fn finished(&mut self, _a: &Action) {}
     /// The start menu or its search is open and has the keyboard.
+    #[cfg(target_os="macos")]
+    fn open_native(&self,_name:&str)->Option<i32>{None}
     fn start_menu_open(&self) -> bool {
         false
     }
 }
 
 /// Lower-case path of the program that owns a window, or "".
+#[cfg(target_os = "macos")]
+#[path = "mac/input.rs"]
+mod native;
+#[cfg(windows)]
+mod native {
+use super::*;
 fn program_of(w: HWND) -> String {
     unsafe {
         let mut pid = 0;
@@ -140,7 +158,7 @@ pub fn we_are_elevated() -> bool {
 }
 
 /// Being refused the answer is an answer too: only a more privileged process can refuse.
-fn process_elevated(pid: u32) -> bool {
+pub(super) fn process_elevated(pid: u32) -> bool {
     unsafe {
         let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return true };
         let r = token_elevated(p).unwrap_or(true);
@@ -186,7 +204,7 @@ pub fn tell(keys: &[(u16, bool)]) -> bool {
 }
 
 /// Absolute coordinates run from 0 to 65535 over the whole virtual desktop.
-fn normalized(v: i32, origin: i32, size: i32) -> i32 {
+pub(super) fn normalized(v: i32, origin: i32, size: i32) -> i32 {
     (((v - origin) as f64 + 0.5) * 65536.0 / size.max(1) as f64) as i32
 }
 
@@ -289,6 +307,9 @@ impl Drop for RealInput {
     }
 }
 
+
+}
+pub use native::*;
 /// Record-only body: same timing and checks, but no event reaches Windows. With a simulator, the fake desktop reacts.
 pub struct DryInput {
     pub sim: Option<Arc<Sim>>,
@@ -334,9 +355,10 @@ impl InputSink for DryInput {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test,windows))]
 mod tests {
     use super::*;
+    use super::native::{normalized,process_elevated};
 
     #[test]
     fn elevation_of_known_processes() {

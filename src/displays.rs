@@ -2,12 +2,21 @@
 //! Only one display is captured and shown to the model at a time; it follows the window in front unless the model chose one itself.
 use std::sync::{Arc, Mutex, RwLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(windows)]
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+#[cfg(windows)]
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowRect, IsIconic};
+#[cfg(windows)]
 use windows::core::BOOL;
+
+#[cfg(target_os="macos")]
+pub use crate::mac::{list,front};
 
 /// One display, in physical pixels of the virtual desktop. The primary one starts at (0, 0); others may start at negative values.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,6 +44,7 @@ pub fn sorted(mut v: Vec<Display>) -> Vec<Display> {
     v
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
     let out = unsafe { &mut *(out.0 as *mut Vec<Display>) };
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -54,6 +64,7 @@ unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -
     true.into()
 }
 
+#[cfg(windows)]
 pub fn list() -> Vec<Display> {
     let mut v: Vec<Display> = vec![];
     let _ = unsafe { EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut v as isize)) };
@@ -61,6 +72,7 @@ pub fn list() -> Vec<Display> {
 }
 
 /// Windows that belong to no display in particular: the desktop itself and the taskbars.
+#[cfg(windows)]
 fn spans_all(class: &str) -> bool {
     matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
@@ -72,6 +84,7 @@ pub fn holding(displays: &[Display], r: (i32, i32, i32, i32)) -> Option<usize> {
 }
 
 /// The window in front and the display it is on, if it is on one.
+#[cfg(windows)]
 pub fn front(displays: &[Display]) -> (u64, Option<usize>) {
     unsafe {
         let h = GetForegroundWindow();
@@ -114,7 +127,7 @@ pub fn layout(displays: &[Display], now: usize) -> String {
     for (i, d) in displays.iter().enumerate() {
         let mut s = format!("screen {} is {}x{}", i + 1, d.w, d.h);
         if d.primary {
-            s += " (primary: taskbar with the start button, desktop icons)";
+            s += if cfg!(target_os="macos") { " (primary Mac display)" } else { " (primary: taskbar with the start button, desktop icons)" };
         } else {
             s += &format!(", {} screen 1", side(d, &displays[0]));
         }

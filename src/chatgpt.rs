@@ -11,6 +11,7 @@ use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -96,6 +97,11 @@ impl Saved {
 struct Store(PathBuf);
 
 impl Store {
+    #[cfg(target_os="macos")]
+    fn usual() -> Result<Self> {
+        Ok(Self(crate::mac::home().context("缺少 HOME")?.join("chatgpt.dat")))
+    }
+    #[cfg(windows)]
     fn usual() -> Result<Self> {
         let home = std::env::var_os("USERPROFILE").context("缺少 USERPROFILE")?;
         Ok(Self(PathBuf::from(home).join(concat!(".", env!("CARGO_PKG_NAME"))).join("chatgpt.dat")))
@@ -113,9 +119,15 @@ impl Store {
     fn save(&self, s: &Saved) -> Result<()> {
         let dir = self.0.parent().context("没有文件夹")?;
         std::fs::create_dir_all(dir)?;
-        let part = self.0.with_extension("part");
-        std::fs::write(&part, wincrypt::seal(&serde_json::to_vec(s)?)?)?;
-        std::fs::rename(&part, &self.0).with_context(|| format!("无法写入 {}", self.0.display()))
+        let body=wincrypt::seal(&serde_json::to_vec(s)?)?;
+        #[cfg(target_os="macos")]
+        return crate::mac::storage::save(&self.0,&body);
+        #[cfg(windows)]
+        {
+            let part=self.0.with_extension("part");
+            std::fs::write(&part,body)?;
+            std::fs::rename(&part,&self.0).with_context(||format!("无法写入 {}",self.0.display()))
+        }
     }
 
     // 换号只沿用本机标识。浏览器取消或授权失败时，原账号仍可使用。
@@ -143,6 +155,10 @@ impl Store {
         std::fs::create_dir_all(self.0.parent().context("没有文件夹")?)?;
         let path = self.0.with_extension("lock");
         for _ in 0..400 {
+            #[cfg(unix)]
+            if let Ok(f) = OpenOptions::new().write(true).create(true).truncate(false).open(&path)
+                && f.try_lock().is_ok() { return Ok(f); }
+            #[cfg(windows)]
             if let Ok(f) = OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(&path) {
                 return Ok(f);
             }
@@ -211,6 +227,13 @@ pub struct Plan {
 }
 
 impl Plan {
+    #[cfg(target_os="macos")]
+    pub fn profile(&self) -> Result<[u8;32]> {
+        let s = self.saved.lock().unwrap();
+        if s.subject.is_empty() { bail!("无法确定订阅账号 / Sign in again before using history"); }
+        Ok(wincrypt::sha256(s.subject.as_bytes()))
+    }
+
     /// The sign-in that is there already. Does not go online.
     pub fn open() -> Result<Arc<Self>> {
         let store = Store::usual()?;
@@ -579,7 +602,12 @@ pub async fn login(fresh: bool) -> Result<Arc<Plan>> {
     let url = attempt.url(&s, &redirect)?;
     // OpenAI's terms ask for this before the first data are handled
     println!("登录后，对话文字和屏幕截图会从本机直接发送给 OpenAI，计入你的 ChatGPT 订阅。{APP} 没有服务器，只在本机加密保存登录凭据和账号邮箱；{APP} logout 退出登录。隐私说明见 README。");
-    println!("在浏览器中登录 ChatGPT，并授权 {APP} 使用订阅。浏览器没有自动打开时，手动访问：\n{url}\n");
+    if !crate::ui::has_front() {
+        println!("在浏览器中登录 ChatGPT，并授权 {APP} 使用订阅。浏览器没有自动打开时，手动访问：\n{url}\n");
+    }
+    #[cfg(target_os="macos")]
+    std::process::Command::new("/usr/bin/open").arg(url.as_str()).spawn()?;
+    #[cfg(windows)]
     let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url.as_str()]).spawn();
     let wait = wait_for_browser(listener, attempt.state.clone(), s.client.clone());
     let (code, client) = tokio::time::timeout(Duration::from_secs(900), wait).await.context("等待登录超时")??;

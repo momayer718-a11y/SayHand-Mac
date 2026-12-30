@@ -125,17 +125,17 @@ pub fn is_step(name: &str) -> bool {
 
 /// How each step is written, for a model that has written one that cannot be read.
 const WRITTEN: [&str; 16] = [
-    r#"{"do":"click","target":"右上角的关闭小叉","small":true,"x":700,"y":80}"#,
-    r#"{"do":"double_click","target":"桌面上的回收站图标","small":false,"x":60,"y":120}"#,
+    if cfg!(target_os="macos"){r#"{"do":"click","target":"左上角的关闭按钮","small":true,"x":700,"y":80}"#}else{r#"{"do":"click","target":"右上角的关闭小叉","small":true,"x":700,"y":80}"#},
+    if cfg!(target_os="macos"){r#"{"do":"double_click","target":"程序坞中的废纸篓图标","small":false,"x":60,"y":120}"#}else{r#"{"do":"double_click","target":"桌面上的回收站图标","small":false,"x":60,"y":120}"#},
     r#"{"do":"right_click","target":"文件列表里的报告.docx","small":false,"x":700,"y":80}"#,
     r#"{"do":"move","x":700,"y":80}"#,
     r#"{"do":"drag","x":200,"y":300,"to_x":600,"to_y":300}"#,
-    r#"{"do":"hold","keys":"ctrl"}"#,
+    if cfg!(target_os="macos"){r#"{"do":"hold","keys":"cmd"}"#}else{r#"{"do":"hold","keys":"ctrl"}"#},
     r#"{"do":"release"}"#,
     r#"{"do":"scroll","x":700,"y":500,"direction":"down","notches":5}"#,
     r#"{"do":"type_text","text":"你好"}"#,
-    r#"{"do":"hotkey","keys":"ctrl+l"}"#,
-    r#"{"do":"open_app","name":"记事本"}"#,
+    if cfg!(target_os="macos"){r#"{"do":"hotkey","keys":"cmd+l"}"#}else{r#"{"do":"hotkey","keys":"ctrl+l"}"#},
+    if cfg!(target_os="macos"){r#"{"do":"open_app","name":"文本编辑"}"#}else{r#"{"do":"open_app","name":"记事本"}"#},
     r#"{"do":"pause","ms":300}"#,
     r#"{"do":"wait"}"#,
     r#"{"do":"task","name":"比较价格"}"#,
@@ -883,5 +883,37 @@ mod tests {
             let t = all.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap();
             assert_eq!(t["parameters"]["required"].as_array().unwrap().last().unwrap(), last);
         }
+    }
+}
+
+#[cfg(all(test,target_os="macos"))]
+pub(crate) mod mac_matrix {
+    use super::*;
+    use serde_json::json;
+    pub(crate) fn samples()->Vec<Action>{
+        let mut samples=Vec::new();
+        for line in WRITTEN {
+            let v:Value=serde_json::from_str(line).unwrap();
+            let name=v["do"].as_str().unwrap();
+            let action=Action::from_fields(name,v.as_object().unwrap()).unwrap_or_else(||panic!("{name}"));
+            samples.push(action);
+        }
+        let fields=json!({"id":"arrow","color":"blue","plate":"white","fill":"none","size":"medium",
+            "shape":"arrow","points":[[5,10],[90,120]],"stay":"keep","x":10,"y":10,"text":"测试","finished":true,
+            "with":null,"to_x":90,"to_y":120,"line":1,"screen":2,"pages":[1],"from":"2026-12-10","to":"2026-12-15","what":"测试"});
+        for name in MARKS.into_iter().chain(["ask_confirm","switch_display","look_back","past_days","remember","look_closer","done"]){
+            let action=Action::from_fields(name,fields.as_object().unwrap()).unwrap_or_else(||panic!("{name}"));
+            samples.push(action);
+        }
+        samples
+    }
+    #[test]
+    fn mac_all_31_upstream_actions_parse_and_have_distinct_variants(){
+        let mut seen=std::collections::HashSet::new();
+        for action in samples() {
+            assert!(seen.insert(std::mem::discriminant(&action)));
+            assert!(!action.describe().is_empty());
+        }
+        assert_eq!(seen.len(),31);
     }
 }

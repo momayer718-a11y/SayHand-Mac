@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>SayHand · 本机练习</title>
+<style>
+*{box-sizing:border-box}
+:root{font:16px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#1d2933;background:#f2f4f5}
+body{min-width:900px;max-width:1280px;padding:0;margin:0 auto}
+button,input,textarea{font:inherit;color:inherit}button{background:#fff;border:1px solid #d5dbdf;border-radius:10px;padding:10px 18px;cursor:pointer}
+button:hover{background:#f5f8f9}button:active{transform:scale(.985)}
+button:focus-visible{outline:3px solid #2694ad}
+header{display:flex;align-items:center;height:82px;gap:12px;padding:0 38px;border-bottom:1px solid #dee4e9}
+header b{font-size:21px;letter-spacing:-.5px}
+.icon{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:12px;background:#183749;color:#d0f2e7;font:bold 20px -apple-system}
+small{font-size:14px;color:#5f737b}.spacer{flex:1}
+main{display:grid;grid-template-columns:248px 1fr;gap:30px;padding:30px 36px 24px}
+nav{display:flex;flex-direction:column;gap:6px}
+nav button{background:none;text-align:left;font-size:16px;padding:13px;border:0;display:flex;gap:15px;align-items:center}
+nav label, .overline{font-size:13px;letter-spacing:1.2px;color:#5c727c;font-weight:600;margin:9px 13px 10px}
+nav button[aria-current=true]{background:#d8eae7;color:#10574b;font-weight:600}
+.num{color:#637782;font-size:13px;font-variant-numeric:tabular-nums}
+section{min-width:0}
+h1{margin:9px 0 21px;font-size:26px;font-weight:620;letter-spacing:-.42px}
+.panel{background:#fff;border-radius:18px;border:1px solid #dce3e6;box-shadow:0 7px 20px #1c2b3706;min-height:475px;overflow:hidden;position:relative}
+.toolbar{display:flex;align-items:center;gap:8px;color:#54636e;padding:17px 24px;background:#fafbfc;border-bottom:1px solid #e6e9eb}
+.dot{display:inline-block;width:11px;height:11px;border-radius:50%;background:#cad3da}
+.toolbar b{font-size:15px;margin-left:10px;font-weight:550}
+article{padding:35px 42px}
+h2{margin:8px 0 17px;font-size:23px}
+p{color:#5c6d79;line-height:1.7;margin:0 0 23px}
+textarea,input{display:block;border-radius:10px;border:1px solid #ced7df;font-size:20px;background:#fff;outline:none;resize:none;padding:16px;width:100%;line-height:1.55}
+textarea{height:215px}
+textarea:focus,input:focus,.selected{border-color:#127765;box-shadow:0 0 0 3px #12776520}
+::selection{background:#b6d9fa}
+footer{display:flex;align-items:center;gap:12px;margin-top:20px;font-size:15px;color:#586c78}
+.pass{background:#e0f1e9;color:#11604f;font-weight:600;padding:8px 15px;border-radius:24px}
+.primary{background:#146b5d;border-color:#146b5d;color:white}
+.primary:hover{background:#10584d}
+.row{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e8edef;gap:20px;padding:15px 0}
+.row b{font-weight:550}.folder{background:#edf5fb;border:1px dashed #aacbdf;border-radius:12px;padding:24px;margin-top:23px;color:#285c82}
+.file{background:#f4f6f8;display:inline-flex;align-items:center;padding:18px 24px;border-radius:12px;cursor:pointer;user-select:none;gap:21px}
+.file span{background:white;padding:7px;border-radius:5px;color:#2c5575;font:600 13px -apple-system}
+.popup{position:absolute;top:248px;left:174px;background:white;box-shadow:0 9px 28px #19313e29;z-index:2;padding:6px;border:1px solid #dce2e6;border-radius:12px;display:grid;min-width:175px}
+.popup button{border:none;text-align:left}
+#list{overflow-y:auto;max-height:230px;overscroll-behavior:contain}
+.days{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
+.days button{padding:21px 7px;display:grid;gap:15px;justify-items:center}
+.days b{font-size:23px}
+.overline{margin:4px 0}.muted{color:#657984}
+</style>
+<header><span class="icon">⌁</span><b>SayHand</b><small>本机练习</small>
+<span class="spacer"></span><small>使用虚拟资料，页面不访问个人文件</small>
+<button id="reset">重来一次</button></header>
+<main><nav id="nav"></nav><section><div class="overline" id="position"></div>
+<h1 id="instruction"></h1>
+<div class="panel"><div class="toolbar"><i class="dot"></i><i class="dot"></i><i class="dot"></i><b id="title"></b></div>
+<article id="page"></article></div>
+<footer><span id="result" role="status"></span><span class="spacer"></span><button id="next">下一题</button></footer>
+</section></main>
+<script>
+'use strict';
+const get=id=>document.getElementById(id);
+const text=value=>({kind:'type_text',value});
+const key=value=>({kind:'hotkey',value});
+const tap=(id='target',kind='click')=>({kind,id});
+const cases=[
+ ['中文输入','在空白便笺里输入“周三上午十点开会”。','便笺',[text('周三上午十点开会')]],
+ ['整段改写','把便笺全文替换为“周五下午见”。','便笺',[key('cmd+a'),text('周五下午见')]],
+ ['文件改名','双击文件名，改成“春游计划”，再按回车。','文件练习 · 模拟列表',[tap('target','double_click'),text('春游计划'),key('enter')]],
+ ['整理文件','把工作区的清单拖进归档文件夹。','文件练习 · 模拟列表',[{kind:'drag',id:'target',drop:'drop'}]],
+ ['添加标签','右键点“说明”，再选蓝色标签。','文件练习 · 模拟列表',[tap('target','right_click'),tap('blue')]],
+ ['页内查找','在本页搜索框里查找“浅水湾”，再回车。','旅行手册 · 本地页',[tap(),text('浅水湾'),key('enter')]],
+ ['滚动列表','向下滚动活动列表，选择“夜间参观”。','活动目录 · 本地页',[tap('list','scroll'),tap()]],
+ ['切换日期','点“改期”，把活动改到周三。','日历 · 模拟活动',[tap(),tap('wed')]],
+ ['屏幕教学','用箭头指出“复制”按钮，不要点击它。','资料卡 · 本地页',[tap('target','draw')]],
+ ['一句话改口','选择周二，改成周五，只点最后那个日期。','日历 · 模拟活动',[tap('fri')]],
+];
+let which=0, stage=0, printing=false, success=false;
+const two=i=>String(i).padStart(2,'0');
+const days=['一','二','三','四','五'];
+function calendar(selected=-1){
+ return '<div class="days">'+days.map((d,i)=>'<button id="'+['mon','tue','wed','thu','fri'][i]+'" class="'+(i===selected?'primary':'')+'">周'+d+'<b>'+(7+i)+'</b></button>').join('')+'</div>';
+}
+function panel(i,s){
+ const done=s===cases[i][3].length;
+ if(i===0||i===1) return '<h2>会议备忘</h2><p>草稿只保留在本页。</p><textarea id="field" placeholder="写点什么…">'+(done?cases[i][3].at(-1).value:(i?'周一上午讨论安排':''))+'</textarea>';
+ if(i===2)return '<h2>工作区</h2><p>双击名称进入编辑，回车确认。</p>'+(s===1||s===2?'<input id="field" value="'+(s===1?'旅行计划':'春游计划')+'">':'<div id="target" class="file"><span>TXT</span>'+(done?'春游计划':'旅行计划')+'</div>');
+ if(i===3)return '<h2>工作区</h2><p>把资料拖到下方的文件夹里。</p>'+(done?'<p>工作区已清空</p>':'<div id="target" draggable="true" class="file"><span>PDF</span>清单</div>')+'<div id="drop" class="folder">归档　'+(done?'1 项　·　清单':'0 项')+'</div>';
+ if(i===4)return '<h2>工作区</h2><p>右键打开标签菜单。</p><div id="target" class="file"><span>TXT</span>说明'+(done?'　🔵 蓝色':'')+'</div>'+(s===1?'<div class="popup"><button>🟠　橙色</button><button id="blue">🔵　蓝色</button><button>🟢　绿色</button></div>':'');
+ if(i===5)return '<h2>目的地</h2><p>搜索本地资料，回车查看匹配结果。</p><input id="target" placeholder="搜索目的地" value="'+(s>=2?'浅水湾':'')+'">'+(done?'<div class="row"><b>浅水湾</b><small>1 条结果</small></div>':'');
+ if(i===6)return '<h2>本周活动</h2><p>向下滚动以查看晚场。</p><div id="list">'+['清晨徒步','河边写生','露台午餐','花园导览','旧址探访','日落摄影','夜间参观','返程接送'].map((name,n)=>'<div class="row"><b>'+name+'</b><button '+(n===6?'id="target"':'')+'>'+(n===6&&done?'已选择':'选择')+'</button></div>').join('')+'</div>';
+ if(i===7)return '<h2>周末读书会</h2><p>下周的活动安排</p>'+(s===1?calendar():'<div class="row"><b>'+(done?'周三　9 日':'周一　7 日')+'</b><button id="target">改期</button></div>');
+ if(i===8)return '<h2>活动资料</h2><p>请让 SayHand 在屏幕上标注目标。完成后由你核对。</p><div class="row"><b>场地安排</b><button>预览</button></div><div class="row"><b>活动编号　0824</b><button id="target">复制</button></div><div class="row"><b>交通信息</b><button>展开</button></div>';
+ return '<h2>选择活动日期</h2><p>以最后一次说出的日期为准。</p>'+calendar(done?4:-1);
+}
+function countScore(){
+ const result=get('result');
+ result.className=success?'pass':'';
+ result.textContent=success?'练习目标已达成':which===8?'请手动核对箭头，页面无法读取标注层。':'尚未完成　·　只在本页操作';
+}
+function render(i,s,exporting=false){
+ if(!Number.isInteger(i)||!cases[i]) throw Error('Invalid exercise');
+ which=i;stage=s;printing=exporting;
+ const [name,query,title,steps]=cases[i];
+ success=s===steps.length&&i!==8;
+ get('position').textContent='练习 '+two(i+1)+' / 10';
+ get('title').textContent=title;
+ get('instruction').textContent=query;
+ get('nav').innerHTML='<label>练习项目</label>'+cases.map((x,j)=>'<button aria-current="'+(j===i)+'" data-index="'+j+'"><span class="num">'+two(j+1)+'</span>'+x[0]+'</button>').join('');
+ for(const b of get('nav').querySelectorAll('button')) b.onclick=()=>render(Number(b.dataset.index),0);
+ get('page').innerHTML=panel(i,s);
+ get('next').textContent=i===9?'回到第一题':'下一题';
+ countScore();
+ const field=get('field')||(i===5?get('target'):null);
+ if(field){
+   if(i!==5||s>0)field.focus();
+   if((i===1&&s===1)||(i===2&&s===1))field.select();
+   if(i===1&&s===0)field.setSelectionRange(field.value.length,field.value.length);
+   field.oninput=()=>{const value=steps.find(x=>x.kind==='type_text').value;
+     if(i<=1){success=field.value===value;countScore()}
+   };
+   field.onkeydown=e=>{if(e.key==='Enter'&&(i===2||i===5)){e.preventDefault();
+     if(field.value===steps.find(x=>x.kind==='type_text').value)render(i,steps.length);
+   }};
+ }
+ const target=get('target');
+ if(i===2&&s===0)target.ondblclick=()=>render(i,1);
+ if(i===3&&s===0){
+   target.ondragstart=e=>e.dataTransfer.setData('text/plain','checklist');
+   get('drop').ondragover=e=>e.preventDefault();
+   get('drop').ondrop=e=>{e.preventDefault();if(e.dataTransfer.getData('text/plain')==='checklist')render(i,1)};
+ }
+ if(i===4){target.oncontextmenu=e=>{e.preventDefault();render(i,1)};if(s===1)get('blue').onclick=()=>render(i,2)}
+ if(i===6){if(s>=1)get('list').scrollTop=10000;target.onclick=()=>render(i,2)}
+ if(i===7){if(s===1)get('wed').onclick=()=>render(i,2);else target.onclick=()=>render(i,1)}
+ if(i===9&&s===0){
+   let incorrect=false;
+   for(const b of get('page').querySelectorAll('.days button'))b.onclick=()=>{
+     if(b.id==='fri'&&!incorrect){render(i,1);return}
+     incorrect=true;
+     get('result').textContent='只选择最后的日期。请重试。';
+   };
+ }
+ if(i===8)target.onclick=()=>{get('result').textContent='点击了按钮，请重试。'};
+ if(!printing&&location.protocol!=='about:')history.replaceState({},'',location.pathname+'#'+(i+1));
+ return success;
+}
+get('reset').onclick=()=>render(which,0);
+get('next').onclick=()=>render((which+1)%cases.length,0);
+function area(id) {const b=get(id).getBoundingClientRect();return [b.left,b.top,b.right,b.bottom].map(Math.round)}
+window.lab={
+ catalog:()=>cases.map(([name,query,,steps])=>({name,query,steps:steps.length})),
+ show:(i,s)=>{render(i,s,true);const cmd=cases[i][3][s];
+   return cmd?{...cmd,box:cmd.id?area(cmd.id):null,dropBox:cmd.drop?area(cmd.drop):null}:{}},
+};
+const n=Number(location.hash.slice(1));render(Number.isInteger(n)&&n>=1&&n<=10?n-1:0,0,true);
+</script>
+</html>

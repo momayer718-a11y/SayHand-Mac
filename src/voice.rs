@@ -109,20 +109,36 @@ impl Gate {
         if self.recent.len() > ROOM {
             self.recent.pop_front();
         }
-        if self.measured.is_multiple_of(ROOM_EVERY) {
+        // A command may start in the first buffer on macOS. During the first
+        // second retain the lead-in and measure every block. Variable speech
+        // can be louder than the estimated room even before the first pause.
+        // Keep the normal rejection threshold for steady tones and fan noise.
+        let warming = cfg!(target_os = "macos") && !self.held && self.measured < ROOM_KNOWN;
+        // Only preserve extra lead-in when something audible has already
+        // happened. The normal pre-roll is enough during initial silence.
+        let early_sound = warming && self.recent.iter().rev().take(BEFORE).any(|&x| x >= VOICE);
+        if warming || self.measured.is_multiple_of(ROOM_EVERY) {
             let mut all: Vec<f32> = self.recent.iter().copied().collect();
             all.sort_unstable_by(f32::total_cmp);
+            let low = all[all.len() / 10];
+            let high = all[all.len() - 1];
             self.room = match self.held {
                 true if all.len() < ROOM_KNOWN => 0.0,
-                true => all[all.len() / 10].min(all[all.len() - 1] * CLEARLY / 3.0),
-                false => all[all.len() / 10],
+                true => low.min(high * CLEARLY / 3.0),
+                // Once speech is established, never raise the noise floor
+                // using that speech. Otherwise the second half can be lost.
+                false if cfg!(target_os = "macos")
+                    && (all.len() < ROOM || low * 1.1 < high)
+                    && self.talk.as_ref().is_some_and(|t| t.voiced >= WORD) => low.min(self.room),
+                false if warming && low * 2.5 < high => low.min(high * CLEARLY / 3.0),
+                false => low,
             };
         }
         self.measured += 1;
         let on = VOICE.max(3.0 * self.room);
         self.sound.extend(chunk);
         if self.talk.is_none() && loud < on {
-            self.keep(if self.held { BEFORE_HELD } else { BEFORE });
+            self.keep(if self.held || early_sound { BEFORE_HELD } else { BEFORE });
             return out;
         }
         let t = self.talk.get_or_insert_default();
@@ -163,7 +179,7 @@ impl Gate {
             self.keep(mute.min(BEFORE));
         } else if t.voiced == 0 && !self.held {
             // knocking and typing before the first word
-            self.keep(BEFORE + 1);
+            self.keep(if early_sound { BEFORE_HELD } else { BEFORE + 1 });
         }
         out
     }
@@ -183,6 +199,34 @@ impl Gate {
         let from = self.sound.len().saturating_sub(chunks * CHUNK);
         self.sound.drain(..from);
     }
+}
+
+/// Offline diagnostic using the same decisions and retractions as open_mic.
+/// Values are half-open sample intervals. Only finalized segments count.
+#[cfg(target_os="macos")]
+pub fn regions(chunks: &[Vec<i16>]) -> Vec<[usize; 2]> {
+    let mut g = Gate::default();
+    let mut regions = Vec::new();
+    let mut provisional = None;
+    let mut end = 0usize;
+    let limit: usize = chunks.iter().map(Vec::len).sum();
+    let quiet = [0i16; CHUNK];
+    for c in chunks.iter().map(Vec::as_slice).chain(std::iter::repeat_n(&quiet[..], PAUSE_NOISY+1)) {
+        end += c.len();
+        for cut in g.hear(c) {
+            match cut {
+                Cut::Try(sound, _) => provisional = Some([end.saturating_sub(sound.len()), end.min(limit)]),
+                Cut::On => provisional = None,
+                Cut::Stands => {
+                    if let Some([a,b]) = provisional.take() && b > a {
+                        regions.push([a,b]);
+                    }
+                }
+                Cut::Begun => {}
+            }
+        }
+    }
+    regions
 }
 
 #[cfg(test)]
@@ -216,6 +260,29 @@ pub mod tests {
             for (is, was) in long.iter().zip([1.0, 2.24, 0.4]) {
                 assert!((is - was - 0.36).abs() < 0.13, "room {room}: {long:?}");
             }
+        }
+    }
+
+    #[test]
+    #[cfg(target_os="macos")]
+    fn mac_startup_retains_both_ends_of_a_command_but_not_a_constant_tone() {
+        let frames = |s: &[i16]| s.chunks_exact(CHUNK).map(|c| c.to_vec()).collect::<Vec<_>>();
+        for seconds in [0.4, 2.8] {
+            let voice = speech(seconds);
+            let mut word = frames(&voice);
+            // A loud start, a weak syllable and then regular speech without a gap.
+            word[1].iter_mut().for_each(|s| *s /= 4);
+            for lead in [0, 1, 5, 25, 50] {
+                let mut data = vec![vec![0i16; CHUNK]; lead];
+                data.extend(word.clone());
+                let spans = regions(&data);
+                assert_eq!(spans.len(), 1, "length {seconds} lead {lead}: {spans:?}");
+                assert!(spans[0][0] <= lead * CHUNK && spans[0][1] >= data.len() * CHUNK);
+            }
+        }
+        for hz in [50, 60, 80, 119, 160, 200, 300] {
+            let tone = (0..RATE*3).map(|i| (f64::sin(i as f64 * hz as f64 * std::f64::consts::TAU / RATE as f64)*5200.0) as i16).collect::<Vec<_>>();
+            assert!(regions(&frames(&tone)).is_empty(), "steady {hz} Hz");
         }
     }
 

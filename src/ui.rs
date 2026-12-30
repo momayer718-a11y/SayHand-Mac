@@ -53,6 +53,7 @@ pub fn live(s: String) {
 
 /// What there is to know about the work besides the bar. All of it is seen from the agent.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(target_os="macos", derive(serde::Serialize))]
 pub struct Face {
     pub bar: Option<Bar>,
     /// A session is there; and it has got so far that something can be said or typed.
@@ -64,6 +65,9 @@ pub struct Face {
     pub hears: bool,
     /// At this moment the microphone is open and what it hears is listened to.
     pub mic: bool,
+    /// True only once the live service actually receives the screen stream.
+    #[cfg(target_os="macos")]
+    pub sharing: bool,
     /// There is nobody who could write down what is said.
     pub typed_only: bool,
     /// The user has taken mouse and keyboard, and the work rests.

@@ -207,7 +207,7 @@ impl Sim {
             let mut left = false;
             while Arc::strong_count(&me) > 1 {
                 let now = me.state();
-                // the clock of the first state starts with the first sound; without a microphone there is none
+                // the first live audio packet or first offline command starts the clock
                 if now != state || !left && me.log.since_audio().is_none() {
                     left |= !state.is_empty() && now != state;
                     (state, entered) = (now, Instant::now());

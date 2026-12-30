@@ -119,8 +119,25 @@ pub fn lines(text: &str) -> impl Iterator<Item = &str> {
 
 impl Memory {
     /// Where the keys are.
+    #[cfg(windows)]
     pub fn usual(days: u32) -> Option<Self> {
         Some(Self::at(crate::key::Safe::usual()?.folder(), days))
+    }
+
+    /// Bind automatic history and preferences to the exact credential used
+    /// by this session. An explicit CLI --memory directory remains explicit.
+    #[cfg(target_os="macos")]
+    pub fn profile(home:&Path,p:&crate::config::Provider,auth:&crate::auth::Auth,days:u32) -> Result<Self> {
+        use crate::auth::Auth;
+        let (kind, identity)=match auth {
+            Auth::Plan(plan)=>("subscription", plan.profile()?),
+            Auth::Key(key)=>("key", key.profile()),
+        };
+        let mut scope=format!("SayHand/history/1|{kind}|{}|{}|",p.name,p.url.trim_end_matches('/')).into_bytes();
+        scope.extend(identity);
+        let hash=crate::wincrypt::sha256(&scope);
+        let name=hash[..16].iter().map(|v|format!("{v:02x}")).collect::<String>();
+        Ok(Self::at(&home.join("Profiles").join(name),days))
     }
 
     pub fn at(dir: &Path, days: u32) -> Self {
@@ -426,4 +443,22 @@ pub mod tests {
         m.clear().unwrap();
         assert!(f.0.join(HISTORY).join("mine.txt").exists());
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mac_history_and_preferences_are_isolated_by_account_and_origin(){
+    use crate::{auth::Auth,config::Config,key::Key};
+    let root=std::env::temp_dir().join(format!("sayhand-history-{}",std::process::id()));
+    let mut p=Config::delivered().provider;
+    let alice=Auth::Key(Key::fake("placeholder-a"));
+    let bob=Auth::Key(Key::fake("placeholder-b"));
+    let a=Memory::profile(&root,&p,&alice,7).unwrap();
+    a.set_preferences("偏好测试文本").unwrap();
+    assert!(!a.dir.to_string_lossy().contains("placeholder"));
+    assert_eq!(Memory::profile(&root,&p,&alice,0).unwrap().preferences(),"偏好测试文本");
+    assert_eq!(Memory::profile(&root,&p,&bob,7).unwrap().preferences(),"");
+    p.url="https://example.org/v1".into();
+    assert_eq!(Memory::profile(&root,&p,&alice,7).unwrap().preferences(),"");
+    std::fs::remove_dir_all(root).unwrap();
 }

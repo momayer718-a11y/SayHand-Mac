@@ -23,7 +23,10 @@ const REGION: (i32, i32) = (60, 40);
 const HOLD: u64 = 18;
 /// The same for a key.
 const KEY: u64 = 30;
+// Quartz supplies the event location explicitly. Keep the pointer in place for
+// one 60 Hz frame after release, with a longer grace period for context menus.
 const STAY: u64 = 20;
+const AFTER_CLICK: u64 = if cfg!(target_os="macos") { 16 } else { STAY };
 const STAY_MENU: u64 = 40;
 const NOTCH: u64 = 10;
 /// A loan that lasts longer than this has gone wrong; the mouse hook then takes the pointer back.
@@ -56,6 +59,9 @@ const REPEATS_EVERY: Duration = Duration::from_millis(33);
 
 /// A reason, once for the model and once for the user.
 pub type Why = (&'static str, &'static str);
+#[cfg(target_os="macos")]
+pub const OUT_OF_REACH: Why = ("macOS input unavailable. Stop and check accessibility, input monitoring and screen recording.", "控制不可用，请检查辅助功能、输入监控及屏幕录制权限");
+#[cfg(windows)]
 pub const OUT_OF_REACH: Why = (
     "the window there runs as administrator and this program does not, so Windows lets no click and no key through. It can only be looked at. \
 Other windows and the taskbar can still be clicked. It would work if the user started this program as administrator",
@@ -70,7 +76,7 @@ const MARKS_CHANGED: Why = ("your marks on the screen changed after your screens
 const KEY_HELD: Why = ("the user is holding a modifier key", "用户按住了修饰键");
 const MOUSE_BUSY: Why = ("the user kept using the mouse", "用户正在使用鼠标");
 const LOOK_AGAIN: Why = ("needs a fresh look", "需要新截图");
-const REFUSED: Why = ("Windows refused the input", "Windows 拒绝了输入");
+const REFUSED: Why = ("System refused the input", "系统拒绝了输入");
 const NO_START: Why = ("the start menu did not open", "开始菜单未打开");
 const NO_NAME: Why = ("the name did not show up in the start menu", "开始菜单中没有该程序");
 const FORBIDDEN: Why = ("this key combination is not allowed", "不允许的组合键");
@@ -183,6 +189,9 @@ pub struct Outcome {
 #[derive(Default)]
 pub struct Grip {
     gen_: u64,
+    /// A held key or button cannot be transferred to a newly focused window.
+    foreground: u64,
+    checked: Option<Instant>,
     keys: Vec<u16>,
     button: Option<Button>,
     /// Where the user's own pointer was when the button went down.
@@ -294,10 +303,15 @@ fn has_win(keys: &str) -> bool {
 
 /// Enter, function keys and shortcuts may bring up something new; tab, arrows and the like only move within what is there.
 fn may_open(keys: &str) -> bool {
-    keys.to_lowercase().split('+').any(|k| ["enter", "ctrl", "alt", "f"].iter().any(|p| k.trim().starts_with(p)))
+    keys.to_lowercase().split('+').any(|k| ["enter", "ctrl", "alt", "cmd", "option", "f"].iter().any(|p| k.trim().starts_with(p)))
 }
 
 fn nap(ms: u64) {
+    #[cfg(target_os = "macos")]
+    if (1..=40).contains(&ms) {
+        crate::mac::timing::input_pause(ms);
+        return;
+    }
     std::thread::sleep(Duration::from_millis(ms));
 }
 
@@ -335,7 +349,22 @@ impl Executor {
                     if self.grip.gen_ != gen_ {
                         self.drop_everything(BROKEN_OFF, &on);
                     }
+                    let changed = self.body.strict_focus() && self.grip.foreground != basis.foreground;
+                    if changed {
+                        self.lease.end();
+                    }
+                    if self.grip.holds() && (changed || self.lost_target()) {
+                        self.lease.end();
+                        self.let_go();
+                        self.aimed = None;
+                        on(Outcome { step, kind: Kind::Stale(OTHER_WINDOW), hurried: false, rested: false,
+                            drifted: false, started: None, acted: self.last_press });
+                        continue;
+                    }
                     self.grip.gen_ = gen_;
+                    self.grip.foreground = basis.foreground;
+                    self.grip.checked = None;
+                    self.body.scope(gen_, basis.foreground);
                     self.grip.drew &= follows && matches!(action, Action::Move { .. });
                     let kind = match self.act(gen_, &action, &basis, &mut started) {
                         Ok(changed) => Kind::Done { changed },
@@ -347,6 +376,10 @@ impl Executor {
                     match kind {
                         Kind::Aborted { .. } => self.drop_everything(BROKEN_OFF, &on),
                         Kind::Failed(TAKEN_BACK) => self.let_go(),
+                        Kind::Failed(_) | Kind::Stale(_) if self.body.strict_focus() && self.grip.holds() => {
+                            self.lease.end();
+                            self.let_go();
+                        }
                         _ => {}
                     }
                     on(Outcome { step, kind, hurried: self.hurried, rested: self.rested, drifted: self.drifted, started, acted });
@@ -388,8 +421,8 @@ impl Executor {
     fn care(&mut self) -> Option<Why> {
         if self.live(self.grip.gen_).is_err() {
             Some(BROKEN_OFF)
-        } else if self.tend().is_err() {
-            Some(TAKEN_BACK)
+        } else if let Err(Kind::Failed(why)) = self.tend() {
+            Some(why)
         } else if self.grip.used.is_none_or(|t| t.elapsed() > TOO_LONG) {
             Some(LET_GO)
         } else {
@@ -397,8 +430,21 @@ impl Executor {
         }
     }
 
+    fn lost_target(&self) -> bool {
+        self.body.strict_focus() && (self.body.out_of_reach() || self.body.foreground() != self.grip.foreground)
+    }
+
     /// What has to be done all the time while something is held.
     fn tend(&mut self) -> Result<(), Kind> {
+        // Between steps there may be no events to run through the native
+        // preflight. Poll while holding, including during a long pause.
+        if self.body.strict_focus() && self.grip.holds() && self.grip.checked.is_none_or(|t| t.elapsed() >= BEAT * 3) {
+            self.grip.checked = Some(Instant::now());
+            if self.lost_target() {
+                self.lease.end();
+                return Err(Kind::Failed(BROKEN_OFF));
+            }
+        }
         if self.grip.button.is_some() && !self.practice {
             self.lease.extend(LONG_LOAN);
             let far = |h: Point| (h.0 - self.grip.home.0).abs().max((h.1 - self.grip.home.1).abs()) > TUG;
@@ -408,7 +454,10 @@ impl Executor {
         }
         let now = Instant::now();
         if let Some((k, _)) = self.grip.repeats.filter(|r| now >= r.1) {
-            self.body.key(k, true);
+            if !self.body.key(k, true) && self.body.strict_focus() {
+                self.lease.end();
+                return Err(Kind::Failed(BROKEN_OFF));
+            }
             self.grip.repeats = Some((k, now + REPEATS_EVERY));
         }
         Ok(())
@@ -569,7 +618,7 @@ impl Executor {
     fn allowed(&self, more: &[u16]) -> Result<(), Kind> {
         let keys: Vec<u16> = self.grip.keys.iter().chain(more).copied().collect();
         let c = Combo { mods: keys.iter().fold(0, |m, &k| m | modifier(k)), keys };
-        let lock = Combo::parse("win+l").expect("valid");
+        let lock = Combo::parse(if cfg!(target_os="macos") { "ctrl+cmd+q" } else { "win+l" }).expect("valid");
         if self.reserved.iter().chain([&lock]).any(|r| r.same(&c)) { Err(Kind::Failed(FORBIDDEN)) } else { Ok(()) }
     }
 
@@ -584,6 +633,9 @@ impl Executor {
     }
 
     fn check(&mut self, b: &Basis, region: Option<(i32, i32)>) -> Result<(), Kind> {
+        if self.body.strict_focus() && (b.foreground == ANY_WINDOW || b.foreground == 0 || self.store.latest().is_none()) {
+            return Err(Kind::Stale(LOOK_AGAIN));
+        }
         if b.foreground != ANY_WINDOW && self.body.foreground() != b.foreground {
             return Err(Kind::Stale(OTHER_WINDOW));
         }
@@ -593,7 +645,7 @@ impl Executor {
         if let (Some((x, y)), Some(now)) = (region, self.store.latest()) {
             match self.store.drift(&b.frame, &now, Rect::around(x, y, REGION.0, REGION.1)) {
                 Drift::Same => {}
-                Drift::Changed if !b.insist => return Err(Kind::Stale(TARGET_CHANGED)),
+                Drift::Changed if !b.insist || self.body.strict_focus() => return Err(Kind::Stale(TARGET_CHANGED)),
                 _ => self.drifted = true,
             }
         }
@@ -672,6 +724,10 @@ impl Executor {
             return;
         }
         if let Some(p) = self.lease.home() {
+            if self.body.strict_focus() && (self.live(self.grip.gen_).is_err() || self.lost_target()) {
+                self.lease.end();
+                return;
+            }
             self.body.move_to(p.0, p.1);
             // the user may have moved a little more in the meantime
             if let Some(q) = self.lease.end().filter(|q| *q != p) {
@@ -708,6 +764,28 @@ impl Executor {
                 Ok(before.zip(self.store.latest()).is_some_and(|(b, now)| self.store.differs(&b, &now, from)))
             }
             Action::OpenApp { name } => {
+                #[cfg(target_os="macos")]
+                {
+                    self.live(gen_)?;
+                    self.check(basis,None)?;
+                    if let Some(pid)=self.body.open_native(name) {
+                        if pid<0 {return Err(Kind::Failed(("Ambiguous application name; ask which app", "有多个同名应用，请指定应用标识")))}
+                        if pid==0 {return Err(Kind::Failed(("No matching installed Mac application","没有找到匹配的 Mac 应用")))}
+                        started.get_or_insert_with(Instant::now);
+                        let until=Instant::now()+APPEARS;
+                        while self.body.foreground()>>32 != pid as u64 {
+                            self.live(gen_)?;
+                            if Instant::now()>=until {return Err(Kind::Failed(NOT_IN_FRONT))}
+                            nap(30);
+                        }
+                        self.store.settle(Instant::now(), self.settle, || self.generation.load(Ordering::Relaxed)!=gen_);
+                        self.live(gen_)?;
+                        if self.body.foreground() >> 32 != pid as u64 {
+                            return Err(Kind::Failed(NOT_IN_FRONT));
+                        }
+                        return Ok(true);
+                    }
+                }
                 let front = self.body.foreground();
                 // win would close a start menu that is still open, for example after a correction; its search text is replaced instead
                 if self.body.start_menu_open() {
@@ -772,7 +850,13 @@ impl Executor {
         }
         let gone = || self.generation.load(Ordering::Relaxed) != gen_;
         let next = || if whole { self.next.get() } else { 0 };
-        let mut moved = self.store.settle(self.last_press, self.settle, || gone() || next() != 0);
+        let mut settle=self.settle;
+        // On macOS Return commonly submits a sheet, accepts an IME candidate,
+        // or starts an animated navigation. Do not ask on its initial redraw.
+        if cfg!(target_os="macos") && matches!(a,Action::Hotkey{keys} if matches!(keys.as_str(),"enter"|"return")) {
+            settle.quiet=settle.quiet.max(Duration::from_millis(250)).min(settle.max);
+        }
+        let mut moved = self.store.settle(self.last_press, settle, || gone() || next() != 0);
         let mut opens = false;
         if next() != 0 && !gone() {
             self.hurried = true;
@@ -784,6 +868,9 @@ impl Executor {
             }
         }
         let (Some(b), Some(now)) = (before, self.store.latest()) else { return Ok(false) };
+        // No new snapshot was delivered. Re-scanning the same pixels here
+        // can take an entire frame on a large canvas.
+        if Arc::ptr_eq(&b,&now) && !opens {return Ok(false)}
         if moved && self.store.differs(&b, &now, self.last_press) {
             return Ok(true);
         }
@@ -861,7 +948,7 @@ impl Executor {
         started.get_or_insert_with(Instant::now);
         self.last_press = Instant::now();
         match a {
-            Action::Hotkey { keys } => self.hotkey(keys)?,
+            Action::Hotkey { keys } => self.hotkey(gen_, keys)?,
             Action::Type { text } => self.type_text(gen_, text)?,
             Action::Hold { keys } => self.hold(gen_, keys)?,
             Action::Release => {
@@ -898,6 +985,7 @@ impl Executor {
             Action::DoubleClick { .. } => {
                 self.click(Button::Left)?;
                 nap(HOLD);
+                self.live(gen_)?;
                 self.click(Button::Left)?;
             }
             Action::Drag { to, .. } => self.drag(gen_, *to)?,
@@ -913,17 +1001,18 @@ impl Executor {
         }
         // the pointer stays where it is anyway while a line goes on
         if !self.drawing() {
-            nap(STAY);
+            nap(if matches!(a,Action::Click{..}) {AFTER_CLICK}else{STAY});
         }
         Ok(())
     }
 
-    fn hotkey(&mut self, keys: &str) -> Result<(), Kind> {
+    fn hotkey(&mut self, gen_: u64, keys: &str) -> Result<(), Kind> {
         let c = Combo::parse(keys).map_err(|_| Kind::Failed(BAD_KEY))?;
         // what is held already stays as it is
         let keys: Vec<u16> = c.keys.into_iter().filter(|k| !self.grip.keys.contains(k)).collect();
         self.allowed(&keys)?;
         for &k in &keys {
+            self.live(gen_)?;
             self.last_press = Instant::now();
             Self::sent(self.body.key(k, true))?;
             nap(KEY / 3);
@@ -969,6 +1058,8 @@ mod tests {
     struct Shared {
         events: Mutex<Vec<String>>,
         fg: AtomicU64,
+        #[cfg(target_os = "macos")]
+        native: AtomicBool,
         refuse: AtomicBool,
         start: AtomicBool,
         /// An administrator window is in front and covers x < `admin_right`.
@@ -1020,6 +1111,24 @@ mod tests {
         }
         fn foreground(&self) -> u64 {
             self.s.fg.load(Ordering::Relaxed)
+        }
+        #[cfg(target_os = "macos")]
+        fn strict_focus(&self) -> bool {
+            self.s.native.load(Ordering::Acquire)
+        }
+        #[cfg(target_os = "macos")]
+        fn open_native(&self, name: &str) -> Option<i32> {
+            if !self.strict_focus() {
+                return None;
+            }
+            Some(match name {
+                "com.example.Exercise" => {
+                    self.s.fg.store((123u64 << 32) | 17, Ordering::Release);
+                    123
+                }
+                "Several" => -1,
+                _ => 0,
+            })
         }
         fn start_menu_open(&self) -> bool {
             self.s.start.load(Ordering::Relaxed)
@@ -1153,6 +1262,88 @@ mod tests {
         let e = std::mem::take(&mut *s.events.lock().unwrap());
         let e = buttons_and_keys(&e);
         assert_eq!(e[e.len() - 2..], ["Left up", "key 0x57 false"], "{e:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_native_launch_and_window_change_require_a_new_observation() {
+        let mut r = rig(Speed::Fast);
+        let start = (122u64 << 32) | 3;
+        r.s.native.store(true, Ordering::Release);
+        r.s.fg.store(start, Ordering::Release);
+        r.basis.foreground = start;
+        let app = |name: &str| Action::OpenApp { name: name.into() };
+        for name in ["Missing", "Several"] {
+            assert!(matches!(r.go(app(name)), Kind::Failed(_)));
+            assert!(r.events().is_empty());
+        }
+        assert_eq!(r.go(app("com.example.Exercise")), Kind::Done { changed: true });
+        assert!(r.events().is_empty(), "never type app names into a window");
+        let text = || Action::Type { text: "中".into() };
+        assert!(matches!(r.go(text()), Kind::Stale(_)));
+        assert!(r.events().is_empty());
+        r.basis.foreground = (123u64 << 32) | 17;
+        assert!(matches!(r.go(text()), Kind::Done { .. }));
+        assert_eq!(r.events(), ["u4e2d"]);
+        r.s.fg.store((123u64 << 32) | 18, Ordering::Release);
+        r.basis.insist = true;
+        assert!(matches!(r.go(text()), Kind::Stale(_)));
+        r.basis.foreground = ANY_WINDOW;
+        assert!(matches!(r.go(text()), Kind::Stale(_)));
+        r.basis.foreground = 0;
+        assert!(matches!(r.go(text()), Kind::Stale(_)));
+        assert!(r.events().is_empty(), "foreground changed, or is unknown");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_context_click_releases_the_secondary_button_and_returns_home() {
+        let r = rig(Speed::Fast);
+        assert_eq!(r.go(Action::RightClick { x: 100, y: 90 }), FINE);
+        assert_eq!(r.events(), ["to 100,90", "Right down", "Right up", "to 30,40"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_drag_does_not_move_back_into_a_new_foreground_window() {
+        let mut r = rig(Speed::Fast);
+        let front = (123u64 << 32) | 4;
+        r.s.native.store(true, Ordering::Release);
+        r.s.fg.store(front, Ordering::Release);
+        r.basis.foreground = front;
+        let changed = r.s.clone();
+        *r.s.meanwhile.lock().unwrap() = Some(Box::new(move || {
+            changed.fg.store(front + 1, Ordering::Release);
+        }));
+        let result = r.go(Action::Drag { x: 100, y: 90, to: (600, 450) });
+        assert_eq!(result, Kind::Failed(BROKEN_OFF));
+        assert_eq!(r.events(), ["to 100,90", "Left down", "Left up"]);
+        assert_eq!(r.lease.home(), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_a_hold_ends_on_focus_or_permission_loss_even_without_a_next_step() {
+        for focus in [true, false] {
+            let mut r = rig(Speed::Fast);
+            let front = (123u64 << 32) | 4;
+            r.s.native.store(true, Ordering::Release);
+            r.s.fg.store(front, Ordering::Release);
+            r.basis.foreground = front;
+            assert_eq!(r.go(hold("ctrl")), FINE);
+            assert_eq!(r.go(hold("mouse_left")), FINE);
+            assert!(r.lease.keys_held() && r.lease.home().is_some());
+            r.events();
+            if focus {
+                r.s.fg.store(front + 1, Ordering::Release);
+            } else {
+                r.s.admin.store(true, Ordering::Release);
+            }
+            let dropped = r.rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(dropped.kind, Kind::Failed(BROKEN_OFF));
+            assert_eq!(r.events(), ["Left up", "key 0x11 false"]);
+            assert!(!r.lease.keys_held() && r.lease.home().is_none());
+        }
     }
 
     #[test]
@@ -1527,7 +1718,7 @@ mod tests {
         assert_eq!(r.events(), ["key 0x11 true", "key 0x53 true", "key 0x53 false", "key 0x11 false"]);
         r.go(Action::Type { text: "你\n😀".into() });
         assert_eq!(r.events(), ["u4f60", "key 0xd true", "key 0xd false", "ud83d", "ude00"]);
-        for bad in ["ctrl+alt+shift+enter", "win+l", "ctrl+nonsense"] {
+        for bad in ["ctrl+alt+shift+enter", if cfg!(target_os="macos"){"ctrl+cmd+q"}else{"win+l"}, "ctrl+nonsense"] {
             assert!(matches!(r.go(Action::Hotkey { keys: bad.into() }), Kind::Failed(_)), "{bad}");
         }
         assert!(r.events().is_empty());

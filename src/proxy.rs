@@ -11,8 +11,11 @@ use tokio_tungstenite::tungstenite::{
     handshake::client::{Request, Response},
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, client_async_tls, connect_async};
+#[cfg(windows)]
 use windows::Win32::Foundation::ERROR_MORE_DATA;
+#[cfg(windows)]
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
+#[cfg(windows)]
 use windows::core::{PCWSTR, w};
 
 /// How outbound HTTP and WebSocket connections choose a proxy.
@@ -37,6 +40,7 @@ struct System {
 // Shared by the settings window and the background engine without mutating process environment variables.
 static MODE: RwLock<Mode> = RwLock::new(Mode::System);
 
+#[cfg(windows)]
 const INTERNET_SETTINGS: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
 
 pub fn parse(value: &str) -> Result<Mode, String> {
@@ -79,6 +83,7 @@ fn local(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+#[cfg(windows)]
 fn reg_dword(name: PCWSTR) -> Option<u32> {
     let mut value = 0u32;
     let mut len = size_of::<u32>() as u32;
@@ -86,6 +91,7 @@ fn reg_dword(name: PCWSTR) -> Option<u32> {
     (rc.0 == 0).then_some(value)
 }
 
+#[cfg(windows)]
 fn reg_string(name: PCWSTR) -> Option<String> {
     let kinds = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
     let mut buf = [0u16; 512];
@@ -103,6 +109,7 @@ fn reg_string(name: PCWSTR) -> Option<String> {
 }
 
 /// The Windows system proxy as it is now, even if it was toggled after the program started.
+#[cfg(windows)]
 fn windows_system() -> Option<System> {
     if reg_dword(w!("ProxyEnable")).unwrap_or(0) == 0 {
         return None;
@@ -115,6 +122,11 @@ fn windows_system() -> Option<System> {
     Some(System { server, bypass })
 }
 
+#[cfg(target_os="macos")]
+fn windows_system() -> Option<System> {
+    let v=crate::mac::query("proxy");
+    Some(System { server:v["server"].as_str()?.to_owned(), bypass:v["bypass"].as_str()?.to_owned() })
+}
 fn normalized_scheme(scheme: &str) -> &str {
     match scheme.to_ascii_lowercase().as_str() {
         "https" | "wss" => "https",

@@ -88,10 +88,11 @@ impl Worker {
                 },
                 _ = rest(line.as_mut()) => {
                     line = None;
-                    if last.is_some_and(|t| t.elapsed() < RECENT) {
+                    // Spend at most one idle reconnect per explicit warm-up
+                    // or utterance. A successful WebSocket handshake does
+                    // not mean the service accepted the transcription session.
+                    if last.take().is_some_and(|t| t.elapsed() < RECENT) {
                         line = self.connect().await.ok();
-                        // one that is refused at once is not asked for again before somebody speaks
-                        last = last.filter(|_| line.is_some());
                     }
                     continue;
                 }
@@ -360,6 +361,34 @@ mod tests {
         d.say(vec![vec![0; RATE as usize * 4], speech(0.5)]).await.unwrap();
         let n = got.recv().await.unwrap()["sentence"].as_u64().unwrap() as usize;
         assert!((RATE as usize / 2..RATE as usize).contains(&n), "{n}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_idle_reconnect_waits_for_the_next_utterance() {
+        // The first peer closes after the sentence. The second completes
+        // its handshake but closes as soon as it sees the session options.
+        let (url, mut got) = pretend(|n| match n { 0 => Some(1), 1 => Some(0), _ => None }).await;
+        let d = desk("idle-refusal", &url);
+        assert_eq!(d.say(vec![speech(0.5)]).await.unwrap().text, "字。");
+        let mut connections = vec![];
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let e = got.recv().await.unwrap();
+                if let Some(n) = e["connection"].as_u64() {
+                    connections.push(n);
+                }
+                if connections.len() == 2 && e["type"] == "session.update" {
+                    break;
+                }
+            }
+        }).await.expect("one idle reconnect");
+        assert_eq!(connections, [0, 1]);
+        assert!(tokio::time::timeout(Duration::from_millis(350), got.recv()).await.is_err(),
+                "a failed idle reconnect must not start another one");
+        assert_eq!(d.say(vec![speech(0.5)]).await.unwrap().text, "字。");
+        assert_eq!(got.recv().await.unwrap()["connection"], 2);
+        assert_eq!(got.recv().await.unwrap()["type"], "session.update");
+        assert_eq!(got.recv().await.unwrap()["sentence"], RATE / 2);
     }
 
     #[tokio::test]

@@ -560,6 +560,16 @@ impl FrameStore {
         }
     }
 
+    #[cfg(target_os="macos")]
+    pub fn invalidate_display(&self) {
+        let mut replay=self.replay.lock().unwrap();
+        if let Some(r)=replay.as_mut() {r.clear(Instant::now());}
+        let mut i=self.inner.lock().unwrap();
+        i.frame=None;
+        i.history.clear();
+        self.cv.notify_all();
+    }
+
     pub fn latest(&self) -> Option<Arc<Frame>> {
         self.inner.lock().unwrap().frame.clone()
     }

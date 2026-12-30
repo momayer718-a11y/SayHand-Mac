@@ -89,7 +89,10 @@ fn script(st: &Stage) -> Vec<(f32, Cue)> {
 /// Frames of the script over the price list, as PNG files in `dir`.
 pub fn pictures(dir: &str) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let page = image::open("testdata/sim/prices_down.png").context("缺少 testdata/sim/prices_down.png，请在仓库根目录运行")?.to_rgba8();
+    // Keep the installed CLI independent of both the checkout and the current directory.
+    let page = image::load_from_memory_with_format(
+        include_bytes!("../testdata/sim/prices_down.png"), image::ImageFormat::Png,
+    ).context("无法读取内置示例图")?.to_rgba8();
     let (w, h) = page.dimensions();
     let place = Place { bounds: [0.0, 0.0, w as f32, h as f32], scale: 1.0 };
     let st = Stage { origin: (0.0, 0.0), k: w as f32 / STAGE.0, place };

@@ -41,6 +41,9 @@ mod open_mic;
 pub use open_mic::Meant;
 #[path = "live_decisions.rs"]
 mod live_decisions;
+#[cfg(target_os = "macos")]
+#[path = "mac/live_safety.rs"]
+mod live_safety;
 #[path = "overtaken.rs"]
 mod overtaken;
 
@@ -159,6 +162,7 @@ pub enum Ev {
     Model(u64, (u32, u32), ModelEv),
     Executed(Outcome),
     Guard(GuardEv),
+    /// The particular wait that completed. A task can have several in succession.
     ScreenWaited(u64),
     Audio(AudioEv),
     /// What marks point at has moved, or is gone.
@@ -300,6 +304,8 @@ struct Task {
     think: bool,
     /// Something is going on on the screen that has to be over first: the last look at it, and what it showed.
     waiting: Option<(Instant, Arc<Frame>)>,
+    /// Token of the only pending frame-settle notification allowed to cause a request.
+    settling: Option<u64>,
     waiting_since: Instant,
     /// Earlier screens the model wants to see, and with how many more questions.
     back: Vec<(i32, Arc<Vec<u8>>)>,
@@ -358,6 +364,7 @@ impl Task {
             led: 0,
             think: false,
             waiting: None,
+            settling: None,
             waiting_since: now,
             back: vec![],
             back_for: 0,
@@ -570,6 +577,12 @@ struct Past {
 }
 
 struct Flight {
+    // Keep the revocation token from before the request went out. An answer
+    // arriving after physical takeover can never acquire a new token.
+    generation: u64,
+    // An internal pause may let a teaching overlay finish. Never give its
+    // in-flight response an updated token for mouse or keyboard actions.
+    marks_epoch: Option<u64>,
     t0: Instant,
     why: &'static str,
     basis: Basis,
@@ -619,6 +632,9 @@ impl Drop for Flight {
 
 struct Acting {
     flight: u64,
+    /// The model stream may already have ended when a queued step is due.
+    #[cfg(target_os = "macos")]
+    speech: (usize, Instant),
     generation: u64,
     /// What the step being done goes by.
     basis: Basis,
@@ -680,14 +696,18 @@ struct Placed {
 }
 
 impl Flight {
-    fn new(why: &'static str, basis: Basis, known: Known, quick: bool, abort: Option<AbortHandle>) -> Self {
+    fn new(why: &'static str, basis: Basis, known: Known, quick: bool, abort: Option<AbortHandle>, generation: u64) -> Self {
         let (now, think) = (Instant::now(), known.think);
-        Self { t0: now, why, basis, abort, known, won: false, quick, got: false, used: false, hedged: false, think, waits: None, alive: now, heard_of: now, misread: false, first: None, ahead: None, ask: None, plain: false, unsure: None, thoughts: String::new() }
+        Self { generation, marks_epoch: None, t0: now, why, basis, abort, known, won: false, quick, got: false, used: false, hedged: false, think, waits: None, alive: now, heard_of: now, misread: false, first: None, ahead: None, ask: None, plain: false, unsure: None, thoughts: String::new() }
     }
 
     /// Only looks after the marks.
     fn looks(&self) -> bool {
-        after_marks(self.why)
+        self.marks_epoch.is_some() || after_marks(self.why)
+    }
+
+    fn current_at(&self, generation: u64) -> bool {
+        self.generation == generation || self.marks_epoch == Some(generation)
     }
 
     /// For the log: one that is given up never tells how much it has thought.
@@ -729,7 +749,15 @@ fn shape(pen: Pen, p: &[P], scale: f32) -> Option<Shape> {
     }
 }
 
+struct Consent {
+    task:u64,
+    generation:u64,
+    basis:Basis,
+    // A local approval only releases this exact immutable executor request.
+    pending:Option<Job>,
+}
 struct Confirm {
+    consent: Option<Consent>,
     what: String,
     step: usize,
     since: Instant,
@@ -852,6 +880,7 @@ pub struct Agent {
     touch: Instant,
     next: Arc<Next>,
     confirm: Option<Confirm>,
+    approve_next: bool,
     dirty: bool,
     deaf_until: Instant,
     /// When the user last changed their mind.
@@ -988,6 +1017,7 @@ impl Agent {
             touch: now,
             next,
             confirm: None,
+            approve_next: false,
             dirty: false,
             deaf_until: now,
             turned: None,
@@ -1050,6 +1080,9 @@ impl Agent {
         let ctrl_c = tokio::signal::ctrl_c();
         tokio::pin!(ctrl_c);
         // Windows allows a few seconds for this, enough to let go of everything and book the costs
+        #[cfg(unix)]
+        let mut closing = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        #[cfg(windows)]
         let mut closing = tokio::signal::windows::ctrl_close().ok();
         loop {
             tokio::select! {
@@ -1062,7 +1095,7 @@ impl Agent {
                 _ = tick.tick() => {
                     self.on_tick();
                     if let Some(max) = self.opts.once {
-                        let idle = self.flights.is_empty() && self.acting.is_none() && self.look.is_none() && !self.listening() && self.put_off.is_none() && !self.kept.pending() && self.task.touched.elapsed() > Duration::from_secs(4);
+                        let idle = self.flights.is_empty() && self.acting.is_none() && self.look.is_none() && self.task.waiting.is_none() && !self.listening() && self.put_off.is_none() && !self.kept.pending() && self.task.touched.elapsed() > Duration::from_secs(4);
                         let over = self.wav_ended.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) && idle && self.confirm.is_none();
                         if over || t0.elapsed() > max || (self.session.is_none() && t0.elapsed() > Duration::from_secs(1)) {
                             break;
@@ -1115,8 +1148,12 @@ impl Agent {
             Ev::Model(id, size, e) => self.on_model(id, size, e),
             Ev::Executed(o) => self.on_executed(o),
             Ev::Guard(g) => self.on_guard(g),
-            Ev::ScreenWaited(task) => {
-                if task == self.task.id && self.flights.is_empty() && self.acting.is_none() {
+            Ev::ScreenWaited(ticket) => {
+                if self.task.settling != Some(ticket) {
+                    return;
+                }
+                self.task.settling = None;
+                if self.task.finished.is_none() && self.flights.is_empty() && self.acting.is_none() {
                     self.screen_ready();
                 }
             }
@@ -1210,6 +1247,8 @@ impl Agent {
             live,
             hears: self.recording() || self.coming || up && matches!(self.hearing, Hearing::Always { .. }) && self.monitor.voice(),
             mic: if live { up } else { self.recording() },
+            #[cfg(target_os="macos")]
+            sharing: s.is_some_and(|s|s.up && s.sees),
             typed_only: matches!(self.hearing, Hearing::Held(None)),
             paused: self.paused.is_some(),
             question: self.confirm.as_ref().map(|c| c.what.clone()),
@@ -1286,15 +1325,15 @@ impl Agent {
             }
         }
         let vision = self.vision.clone();
-        let hold = self.ledger.hold(&self.cfg.provider.model, &self.cfg.provider.tier, 0);
-        let (warm_up, whole) = (self.cfg.model.quick, self.whole());
+        let hold = self.warmup_hold();
+        let whole = self.whole();
         if let Some(l) = self.line() {
             l.open();
         }
         tokio::spawn(async move {
             vision.warm().await;
             // the first request after a while is about half a second slower on the server side
-            if let Some(h) = hold.filter(|_| warm_up) {
+            if let Some(h) = hold {
                 vision.ask(Ask::quick(Task::new(0, whole).quick_prompt(), (false, false)), h, |_, _| ()).await;
             }
         });
@@ -1307,6 +1346,15 @@ impl Agent {
         if !self.open_mic() {
             say!("● 连接中");
         }
+    }
+
+    /// Dropping a reservation charges a cancelled request. There is no
+    /// billable request to reserve when quick responses are disabled.
+    fn warmup_hold(&self) -> Option<Hold> {
+        if !self.cfg.model.quick {
+            return None;
+        }
+        self.ledger.hold(&self.cfg.provider.model, &self.cfg.provider.tier, 0)
     }
 
     /// What listens all the time, if there is anything and it is wanted now.
@@ -1387,6 +1435,10 @@ impl Agent {
         let (run, today, _) = self.ledger.spent();
         // a cheap model moves nothing in the first two places
         let digits = if run < 0.1 { 4 } else { 2 };
+        #[cfg(target_os="macos")]
+        if ui::has_front() {
+            crate::mac::notify("cost",json!(format!("{}  ${run:.digits$}  ·  {} ${today:.2}",self.cfg.provider.label(),ui::t("今日","Today"))));
+        }
         ui::live(format!("{}  ${run:.digits$} / 今日 ${today:.2}  {state}", self.cfg.provider.label()));
         if let Some(c) = self.monitor.caption(now) {
             say!("{c}");
@@ -1577,6 +1629,10 @@ impl Agent {
             }
         }
         self.log.ev("heard", json!({"text": self.log.private(text), "end_ms": end_ms}));
+        #[cfg(target_os = "macos")]
+        if self.new_live_target(text.len(), by_task) {
+            return;
+        }
         if self.live_opens() && phrases::turned_around(&self.task.heard, text.len()) {
             self.turned = Some(now);
         }
@@ -1620,6 +1676,10 @@ impl Agent {
             return; // not certain yet, or these words are already being looked at
         }
         self.task.engaged = true;
+        #[cfg(target_os = "macos")]
+        if self.withdraw_changed_approval() {
+            return;
+        }
         if let Some(c) = &self.confirm {
             // still answering the question, or already asking for something else?
             let said = self.task.since(c.heard);
@@ -1680,7 +1740,7 @@ impl Agent {
         self.task.begun.get_or_insert((now, spent));
         let known = Known { task: self.task.id, heard: self.task.heard.len(), steps: self.task.steps.len(), frame: frame.clone(), sharp: true, page: 0, back: false, think: false, open: self.task.open, awaits: false, clearing: false, preferences: self.preferences(), asked: now };
         let basis = Basis { frame, foreground: self.foreground(), marks: self.ink.watch.rev(), insist: false };
-        self.flights.insert(id, Flight::new(LIVE_APP, basis, known, true, None));
+        self.flights.insert(id, Flight::new(LIVE_APP, basis, known, true, None, self.generation.load(Ordering::SeqCst)));
         let size = (1920, 1080);
         self.on_model(id, size, ModelEv::Call { action: Action::OpenApp { name }, call: String::new(), target: None });
         self.on_model(id, size, ModelEv::End { ms: 0, usage: json!({}), usd: 0.0, tier: "live".into(), calls: vec![(String::new(), "open_app".into())], tokens: 0, place: None });
@@ -1861,6 +1921,7 @@ impl Agent {
         // a look at the marks does not take the task up again
         self.task.resting &= looks;
         if !looks {
+            self.task.settling = None;
             self.task.unseen.take_if(|_| why != AHEAD);
             (self.task.waiting, self.task.step) = (None, false);
             self.task.back_for = self.task.back_for.saturating_sub(1);
@@ -2383,11 +2444,12 @@ impl Agent {
     }
 
     fn launch(&mut self, id: u64, why: &'static str, ask: Ask, hold: Hold, basis: Basis, known: Known) {
+        let generation = self.generation.load(Ordering::SeqCst);
         let (quick, lined) = (ask.frame.is_none(), ask.link.is_some());
         let (vision, tx) = (self.vision.clone(), self.tx.clone());
         let h = tokio::spawn(async move { vision.ask(ask, hold, |size, e| drop(tx.send(Ev::Model(id, size, e)))).await });
         let abort = (!lined).then(|| h.abort_handle());
-        self.flights.insert(id, Flight::new(why, basis, known, quick, abort));
+        self.flights.insert(id, Flight::new(why, basis, known, quick, abort, generation));
     }
 
     fn foreground(&self) -> u64 {
@@ -2400,8 +2462,17 @@ impl Agent {
         if let Some(a) = &self.acting {
             return a.flight == id && a.running.is_none() && a.idle.is_none();
         }
+        let bound = self.bind_approval();
         let Some(f) = self.flights.get_mut(&id).filter(|f| !f.used) else { return false };
+        let generation = if bound {
+            if !f.current_at(self.generation.load(Ordering::SeqCst)) { return false; }
+            f.generation
+        } else {
+            self.generation.load(Ordering::Relaxed)
+        };
         f.won = true;
+        #[cfg(target_os = "macos")]
+        let speech = (f.known.heard, f.known.asked);
         let (basis, plain, ms) = (f.basis.clone(), f.plain, f.t0.elapsed().as_millis() as u64);
         let left: Vec<_> = self.flights.iter().filter(|&(&k, f)| k != id && !f.quick).map(|(k, f)| f.so_far(*k, &self.log)).collect();
         if !left.is_empty() {
@@ -2410,15 +2481,50 @@ impl Agent {
         let others: Vec<_> = self.flights.extract_if(.., |k, _| *k != id).collect();
         others.iter().for_each(|(k, f)| self.see_out(*k, f));
         self.halted = false;
-        // whatever is given up is given up with a new number, so what is held down for the next answer stays down
-        let generation = self.generation.load(Ordering::Relaxed);
         self.dirty = false;
         let (seen, front) = (basis.clone(), basis.foreground);
-        self.acting = Some(Acting { flight: id, generation, basis, running: None, seen, front, queue: VecDeque::new(), closed: false, idle: None, pressed: vec![], insist: false });
+        self.acting = Some(Acting {
+            #[cfg(target_os = "macos")]
+            speech,
+            flight: id, generation, basis, running: None, seen, front, queue: VecDeque::new(),
+            closed: false, idle: None, pressed: vec![], insist: false,
+        });
         true
     }
 
+    /// Extra speech invalidates a response unless the latest decision
+    /// classified it as background conversation during a running task.
+    fn superseded(&self, heard: usize, asked: Instant) -> bool {
+        let t = &self.task;
+        let only_talk = self.by_task() && t.judged == t.heard.len()
+            && t.addressed < self.cfg.live.gate && t.spoken <= asked;
+        !only_talk && !t.nothing_new(t.since(heard))
+    }
+
     fn on_model(&mut self, id: u64, size: (u32, u32), e: ModelEv) {
+        if self.bind_approval() {
+            let current = self.generation.load(Ordering::SeqCst);
+            if self.flights.get(&id).is_some_and(|f| !f.current_at(current)) {
+                // Discard the reply even if the native guard notification is
+                // still behind it in the queue. Keep accounting for its cost.
+                self.on_guard(GuardEv::Takeover(Touch::Key));
+                self.drop_flights(|f| !f.current_at(current));
+                return self.too_late(id, e);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if self.reject_old_live_action(id, &e) {
+            return;
+        }
+        if self.flights.get(&id).is_some_and(|f| f.marks_epoch.is_some()) {
+            // A late label can never authorize opening an app, asking for
+            // confirmation, editing memory, changing displays, or typing.
+            match &e {
+                ModelEv::Call { action, .. } | ModelEv::Growing { action } if !action.is_mark() => return,
+                ModelEv::Aim { .. } | ModelEv::Misread { .. } => return,
+                _ => {}
+            }
+        }
         // nobody else is at work, or this answer has been drawing so far
         let mine = self.acting.as_ref().is_none_or(|a| a.flight == id && a.running.is_none() && self.marking.is_some());
         let by_task = self.by_task();
@@ -2438,6 +2544,8 @@ impl Agent {
             self.drop_flights(|f| f.unsure.is_some());
         }
         let whole = self.whole();
+        let stale_words = matches!(&e, ModelEv::Call { .. })
+            && self.flights.get(&id).is_some_and(|f| self.superseded(f.known.heard, f.known.asked));
         if matches!(e, ModelEv::End { .. }) && self.flights.contains_key(&id) {
             self.no_trouble();
         }
@@ -2482,10 +2590,6 @@ impl Agent {
                 f.got = true;
                 let shown = if action.private() { self.log.private_step(&action.describe()) } else { json!(action.describe()) };
                 let newer = !self.task.nothing_new(self.task.since(f.known.heard));
-                // when everybody goes on talking there are always newer words; those that are not for us do not keep a task going
-                let t = &self.task;
-                let only_talk = by_task && t.judged == t.heard.len() && t.addressed < self.cfg.live.gate && t.spoken <= f.known.asked;
-                let stale_words = newer && !only_talk;
                 self.log.ev("call", json!({"id": id, "ms": ms, "action": shown, "stay": action.stays(), "small": target.as_ref().map(|t| t.small), "on": target.as_ref().map(|t| self.log.private(&t.what))}));
                 if aside(&action.name()) {
                     // whoever is at work may name and note things; an answer that comes too late may not
@@ -2805,13 +2909,21 @@ impl Agent {
             }
             return;
         }
-        let (store, tx, task) = (self.store.clone(), self.tx.clone(), self.task.id);
         let q = Duration::from_millis(self.cfg.screen.quiet_ms);
         let patient = Settle::patient(q);
         let (since, s) = if news { (now - q, Settle { first: q, max: patient.max + q, ..patient }) } else { (now, patient) };
+        self.settle_picture(since, s);
+    }
+
+    /// Invalidate earlier waits even within the same task. A newer picture,
+    /// a completed answer or an interruption can supersede this notification.
+    fn settle_picture(&mut self, since: Instant, settings: Settle) {
+        let ticket = self.next_id();
+        self.task.settling = Some(ticket);
+        let (store, tx) = (self.store.clone(), self.tx.clone());
         std::thread::spawn(move || {
-            store.settle(since, s, || false);
-            let _ = tx.send(Ev::ScreenWaited(task));
+            store.settle(since, settings, || false);
+            let _ = tx.send(Ev::ScreenWaited(ticket));
         });
     }
 
@@ -2823,6 +2935,12 @@ impl Agent {
     // ---- drawing and writing ----
 
     fn finish(&mut self) {
+        self.task.settling = None;
+        // A silence check queued behind the winning answer can outlive it.
+        // Only words not covered by that answer may restart a finished task.
+        if self.task.unseen.is_none() {
+            self.dirty = false;
+        }
         if self.task.finished.is_none() {
             self.task.finished = Some(Instant::now());
             (self.name, self.task.step, self.task.told, self.task.lasting) = (None, false, false, false);
@@ -3169,6 +3287,7 @@ impl Agent {
     /// The next step of the same answer, or the end of it.
     fn go_on_in_the_row(&mut self) {
         let (frame, front, marks) = (self.store.latest(), self.foreground(), self.ink.watch.rev());
+        let precise = cfg!(target_os="macos") && self.opts.sim.is_none() && !cfg!(test);
         let Some(a) = &mut self.acting else { return };
         let Some(q) = a.queue.pop_front() else {
             return if a.closed { self.row_over() };
@@ -3182,6 +3301,11 @@ impl Agent {
             // the target has to look as it did on the picture, whichever window is in front
             Some(_) => Basis { foreground: ANY_WINDOW, insist: a.insist, ..a.seen.clone() },
         };
+        // A new window requires a new picture, including after open_app.
+        // Never adopt the current front window on behalf of an old answer.
+        if precise && a.basis.foreground == ANY_WINDOW {
+            a.basis.foreground = a.front;
+        }
         a.front = front;
         self.begin(q.action, q.call, q.target, true);
     }
@@ -3213,6 +3337,17 @@ impl Agent {
         let job = Job::Do { gen_: a.generation, step: id, action: action.clone(), basis: a.basis.clone(), follows: row };
         a.pressed.extend(point);
         self.task.steps.push(Step { flight, point, call, what: target.map(|t| clip(&t.what, WHAT)), private: action.private(), acts: vec![action.clone()], ..Step::plain(id, &action.describe(), &action.label(), STARTED) });
+        if cfg!(target_os="macos") && self.opts.execute && (self.cfg.session.confirm_each || self.approve_next)
+            && !matches!(action, Action::Wait{..}|Action::Pause{..}|Action::Release) {
+            self.approve_next=false;
+            let why=action.describe();
+            let consent=Consent{task:self.task.id,generation:a.generation,basis:a.basis.clone(),pending:Some(job)};
+            self.confirm=Some(Confirm{consent:Some(consent),what:format!("{} · {}",ui::t("允许此操作？","Allow this action?"),why),
+                step:id,since:Instant::now(),heard:self.task.heard.len()});
+            self.next.none_comes();
+            say!("等待确认：{}",action.label());
+            return
+        }
         self.announce();
         let _ = self.jobs.send(job);
     }
@@ -3229,6 +3364,16 @@ impl Agent {
             return;
         }
         let Some(mut a) = self.acting.take_if(|a| a.running == Some(o.step)) else { return };
+        #[cfg(target_os = "macos")]
+        if self.always().is_some() && self.generation.load(Ordering::SeqCst) == a.generation
+            && a.queue.iter().any(|q| !matches!(q.action, Action::Release))
+            && self.superseded(a.speech.0, a.speech.1)
+        {
+            // Report the step that actually finished. A following click or
+            // keystroke from the old plan requires a fresh response.
+            self.interrupt();
+            self.next.none_comes();
+        }
         let times = self.pressed_here(o.step);
         let Some(st) = self.task.steps.iter_mut().find(|s| s.id == o.step) else { return };
         // what was done, and nothing about whether it helped: that is for the model to see on the next picture
@@ -3282,8 +3427,18 @@ impl Agent {
         }
         if o.kind == Kind::Failed(OUT_OF_REACH) {
             // what to do about it is for the model to say, but the user should know how it could be done
-            self.log.ev("admin_window", json!({}));
-            say!("  以管理员身份运行本程序才能操作此窗口");
+            #[cfg(windows)]
+            {
+                self.log.ev("admin_window", json!({}));
+                say!("  以管理员身份运行本程序才能操作此窗口");
+            }
+            #[cfg(target_os="macos")]
+            {
+                self.log.ev("input_not_available", json!({}));
+                say!("  {}", ui::t("操作已暂停，请检查系统权限并退出受保护的窗口", "Paused. Check permissions and leave protected windows."));
+                self.stop_task(PRESSED_STOP);
+                return;
+            }
         }
         self.task.touched = Instant::now();
         match o.kind {
@@ -3339,6 +3494,7 @@ impl Agent {
     /// Cancel everything that was decided so far, keep the task.
     fn interrupt(&mut self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
+        self.task.settling = None;
         self.drop_flights(|_| true);
         (self.dirty, self.look, self.held, self.put_off) = (false, None, None, None);
         if let Some(id) = self.marking.take().and_then(|m| m.open) {
@@ -3351,6 +3507,7 @@ impl Agent {
     fn drop_work(&mut self) {
         self.interrupt();
         self.acting = None;
+        self.approve_next=false;
         self.take_question();
         self.paused = None;
         self.before_click = None;
@@ -3403,7 +3560,16 @@ impl Agent {
         say!("需要确认：{what}\n  {say}“确认”{or}或按 {} 执行，{say}“不要”{or}取消", keys::pretty(&self.cfg.hotkeys.confirm));
         self.log.ev("confirm_asked", json!({"what": self.log.private(&what)}));
         self.task.steps.push(Step { flight: id, call, private: true, ..Step::plain(step, &format!("ask_confirm({what:?})"), "", "waiting for the user") });
-        self.confirm = Some(Confirm { what: what.clone(), step, since: Instant::now(), heard: self.task.heard.len() });
+        let consent = if self.bind_approval() {
+            let Some(frame)=self.store.latest() else {self.stop_task(PRESSED_STOP);return};
+            Some(Consent {
+                task:self.task.id,
+                generation:self.generation.load(Ordering::SeqCst),
+                basis:Basis{frame,foreground:self.foreground(),marks:self.ink.watch.rev(),insist:false},
+                pending:None
+            })
+        } else {None};
+        self.confirm = Some(Confirm { consent,what: what.clone(), step, since: Instant::now(), heard: self.task.heard.len() });
         self.task.utterance.clear();
         self.task.phrase_checked = true;
         // beside the ball there are buttons for it
@@ -3416,6 +3582,9 @@ impl Agent {
             self.ink.post(Cmd::Put { id: QUESTION.into(), shape, text, more: false, look, stay: Stay::Keep, answer: true, with: None, place });
         }
         if self.opts.execute {
+            #[cfg(target_os="macos")]
+            crate::mac::notify("beep", serde_json::Value::Null);
+            #[cfg(windows)]
             let _ = unsafe { windows::Win32::System::Diagnostics::Debug::MessageBeep(windows::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK) };
         }
     }
@@ -3427,8 +3596,46 @@ impl Agent {
         Some(c)
     }
 
+    fn bind_approval(&self)->bool {
+        cfg!(target_os="macos") && self.opts.execute && self.opts.sim.is_none()
+    }
+    fn unchanged(&self,c:&Consent)->bool {
+        if c.task!=self.task.id || self.generation.load(Ordering::SeqCst)!=c.generation
+            || self.foreground()!=c.basis.foreground || self.session.is_none() {return false}
+        let Some(frame)=self.store.latest() else{return false};
+        let old=&c.basis.frame;
+        if !old.same_place(&frame){return false}
+        if let Some(Job::Do{action,step,..})=&c.pending {
+            if !self.acting.as_ref().is_some_and(|a|a.running==Some(*step)){return false}
+            if let Some((x,y))=action.point() {
+                return !self.store.region_changed(old,&frame,Rect::around(x,y,45,30));
+            }
+        }
+        Arc::ptr_eq(old,&frame) || !self.store.differs(old,&frame,old.at)
+    }
+
     fn answer(&mut self, yes: bool, words: &str) {
-        let Some(c) = self.take_question() else { return };
+        let Some(mut c) = self.take_question() else { return };
+        if let Some(scope)=c.consent.take() {
+            let valid=c.since.elapsed()<Duration::from_secs(60) && self.unchanged(&scope);
+            let bound=scope.pending.is_some();
+            self.log.ev("local_consent",json!({"step":c.step,"valid":valid,"accepted":yes&&valid,"exact":bound}));
+            if !valid || (!yes && bound) {
+                if let Some(step)=self.task.steps.iter_mut().find(|s|s.id==c.step){
+                    step.result=if valid{"user declined"}else{"expired or target changed"}.into();
+                }
+                self.stop_task(PRESSED_STOP);
+                if !valid{ui::note(ui::t("确认已失效，请重新下达指令","Approval expired or target changed."));}
+                return
+            }
+            if let Some(job)=scope.pending {
+                self.task.touched=Instant::now();
+                self.announce();
+                let _=self.jobs.send(job);
+                return
+            }
+            self.approve_next=yes;
+        }
         if let Some(s) = self.task.steps.iter_mut().find(|s| s.id == c.step) {
             s.result = words.into();
         }
@@ -3505,13 +3712,30 @@ impl Agent {
             GuardEv::Takeover(touch) => {
                 self.touch = Instant::now();
                 let going = !self.task.steps.is_empty() && self.task.finished.is_none() && !self.task.resting;
-                // before the first step there is nothing to stop: the user may click where the command is meant to go
-                let busy = self.acting.is_some() && self.marking.is_none() || going;
+                let current = self.generation.load(Ordering::SeqCst);
+                let revoked = self.bind_approval() && self.flights.values().any(|f| !f.current_at(current));
+                if self.bind_approval() && self.confirm.as_ref().and_then(|c| c.consent.as_ref()).is_some_and(|c| c.generation != current) {
+                    self.stop_task(PRESSED_STOP);
+                    return;
+                }
+                let busy = revoked || self.acting.is_some() && self.marking.is_none() || going;
                 if busy && self.paused.is_none() && self.confirm.is_none() {
                     // the executor stops; drawing and writing may go on, as they are in nobody's way
-                    self.generation.fetch_add(1, Ordering::Relaxed);
+                    let prior = self.generation.fetch_add(1, Ordering::SeqCst);
+                    let revoked = revoked || (self.bind_approval() && prior != current);
                     self.acting.take_if(|a| a.running.is_none() && self.marking.is_none());
-                    self.drop_flights(|f| f.quick || f.used);
+                    self.drop_flights(|f| revoked || f.quick || f.used);
+                    if self.bind_approval() && !revoked {
+                        for f in self.flights.values_mut() {
+                            f.marks_epoch = Some(prior.wrapping_add(1));
+                        }
+                    }
+                    if revoked {
+                        if let Some(id) = self.marking.take().and_then(|m| m.open) { self.ink.post(Cmd::Discard { id }); }
+                        self.acting.take_if(|a| a.running.is_none());
+                        self.next.none_comes();
+                        self.approve_next = false;
+                    }
                     self.dirty = false;
                     self.paused = Some((Instant::now(), self.task.heard.len()));
                     self.task.taken += 1;
@@ -3621,6 +3845,9 @@ impl Agent {
     // ---- time ----
 
     fn on_tick(&mut self) {
+        if self.confirm.as_ref().is_some_and(|c|c.consent.is_some() && c.since.elapsed()>=Duration::from_secs(60)){
+            self.answer(false,"approval expired");
+        }
         let now = Instant::now();
         self.show(now);
         self.work_in();
@@ -3753,8 +3980,17 @@ impl Agent {
             self.ask(TIDY);
         }
         let looks = self.task.silence_looks;
-        // without Live it was known that these were all the words when they were asked about
-        let asked = (self.open_mic() || self.whole()) && self.flights.values().any(|f| !f.quick && !f.used && f.ahead.is_none() && f.known.heard == self.task.heard.len());
+        // A post-action check already sees the last step and the same words.
+        // Don't treat a pause while it is pending as another utterance, even
+        // in Live mode. A correction or a fresh fragment clears this guard.
+        let settled = !self.task.open && self.task.unseen.is_none();
+        let scheduled = settled && (self.task.settling.is_some()
+            || [self.look, self.held].into_iter().flatten().any(|(_, why)| why == "next step"));
+        let asked = scheduled || self.flights.values().any(|f| {
+            !f.quick && !f.used && f.ahead.is_none() && f.known.heard == self.task.heard.len()
+                && (self.open_mic() || self.whole() || (settled && !f.known.open && f.known.task == self.task.id
+                    && f.known.steps == self.task.steps.len() && matches!(f.why, "next step" | "screen" | AFRESH)))
+        });
         if !self.all_there() && !asked && looks < SILENCE_LOOKS && quiet >= Duration::from_millis(self.cfg.live.pause_ms) + SECOND_LOOK * looks as u32 {
             self.task.silence_looks += 1;
             let len = self.task.heard.len();
@@ -3782,18 +4018,15 @@ impl Agent {
                 self.look = Some((now, why));
                 return;
             }
-            let (store, tx, task) = (self.store.clone(), self.tx.clone(), self.task.id);
             let q = Duration::from_millis(self.cfg.screen.quiet_ms);
-            std::thread::spawn(move || {
-                store.settle(Instant::now() - q, Settle { first: q, quiet: q, max: q * 6 }, || false);
-                let _ = tx.send(Ev::ScreenWaited(task));
-            });
+            self.settle_picture(Instant::now() - q, Settle { first: q, quiet: q, max: q * 6 });
         }
         // a request without any output for too long gets a twin; whichever answers first counts
         let hedge = Duration::from_millis(self.cfg.model.hedge_ms);
         // one that can be heard thinking is not late
         let (ponders, heard) = (self.cfg.provider.ponders(), self.vision.lenient());
-        let late = self.flights.values_mut().filter(|f| !f.quick && !f.think && !ponders && f.ahead.is_none() && !f.looks() && !f.got && !f.hedged && if heard { f.heard_of } else { f.t0 }.elapsed() > hedge).map(|f| f.hedged = true).count();
+        // A backup request never spawns another backup. A zero delay disables hedging.
+        let late = self.flights.values_mut().filter(|f| !hedge.is_zero() && f.why != "hedge" && !f.quick && !f.think && !ponders && f.ahead.is_none() && !f.looks() && !f.got && !f.hedged && if heard { f.heard_of } else { f.t0 }.elapsed() > hedge).map(|f| f.hedged = true).count();
         if late > 0 && self.acting.is_none() {
             self.ask("hedge");
         }

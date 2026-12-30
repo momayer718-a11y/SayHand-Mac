@@ -1,5 +1,7 @@
 # SayHand
 
+> **Mac 移植分支**　[Mac 安装、账号与使用说明](README-macOS.md) · [验证记录](docs/macOS-verification.md)。下文保留原版 Windows 说明。
+
 **中文** | [English](README.en.md)
 
 用语音操作 Windows 电脑。你说要做什么，模型看屏幕截图，替你操作鼠标和键盘，或者在屏幕上画出来教你做。

@@ -287,8 +287,8 @@ async fn a_slow_screen_is_waited_for_without_anybody_watching() {
         r.reply(id, Action::Wait { on: WaitFor::Screen });
         r.end(id);
         if r.a.task.waiting.is_none() {
-            let task = r.a.task.id;
-            r.a.on(Ev::ScreenWaited(task));
+            let ticket = r.a.task.settling.expect("waiting for a stable picture");
+            r.a.on(Ev::ScreenWaited(ticket));
         }
     }
     assert!(r.a.task.waiting.is_some() && r.whys().is_empty());
@@ -1028,7 +1028,7 @@ async fn a_step_nobody_knows_is_given_back_with_the_right_way_to_write_it() {
     let told = |q: &Value| outputs(q).last().unwrap().to_string();
     let (a, b, c) = (told(&all[1]), told(&all[3]), told(&all[4]));
     assert!(a.starts_with("click -> done; tap -> not carried out: the program cannot read it: {") && a.contains("\"x\":200"), "{a}");
-    assert!(a.contains("there is no such step") && a.contains(r#"{"do":"click","target":"右上角的关闭小叉","small":true,"x":700,"y":80}"#) && a.ends_with("the last 1: not carried out: it came after what could not be read"), "{a}");
+    assert!(a.contains("there is no such step") && a.contains(if cfg!(target_os="macos"){r#"{"do":"click","target":"左上角的关闭按钮","small":true,"x":700,"y":80}"#}else{r#"{"do":"click","target":"右上角的关闭小叉","small":true,"x":700,"y":80}"#}) && a.ends_with("the last 1: not carried out: it came after what could not be read"), "{a}");
     assert!(b.contains("ctrl+click") && b.contains("hold, click, release"), "{b}");
     assert!(c.contains("missing or of the wrong kind") && c.contains(r#""direction":"#) && !c.contains("double_click"), "only the way to write this one: {c}");
     r.until("its last bytes", |r| r.a.flights.is_empty()).await;

@@ -1,16 +1,26 @@
 //! The assistant's own mouse pointer: a small window that clicks pass through, that never takes the focus,
 //! and that is left out of screen captures so neither the model nor our own comparisons see it. It is there only while there is something
 //! to do, and goes to the top of the screen when that is over. There a bar says what is going on, with a button that stops it.
+#[cfg(windows)]
 use crate::annotate_window::Pill;
-use anyhow::{Context, Result};
+use anyhow::Result;
+#[cfg(windows)]
+use anyhow::Context;
+#[cfg(windows)]
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::Win32::Foundation::*;
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::*;
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::*;
+#[cfg(windows)]
 use windows::core::w;
 
 pub trait Pointer: Send + Sync {
@@ -27,6 +37,7 @@ pub trait Pointer: Send + Sync {
 
 /// What stands in the middle of the upper edge of a screen.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(target_os="macos", derive(serde::Serialize))]
 pub struct Bar {
     pub text: String,
     /// With a button that stops everything.
@@ -40,6 +51,7 @@ pub struct Bar {
 
 /// What can be pressed at the top of the screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(target_os="macos",allow(dead_code))] // NSButton dispatches several of these directly.
 pub enum Press {
     Stop,
     /// Yes and no to a question.
@@ -66,6 +78,7 @@ pub struct StopButton(Arc<Mutex<Vec<(Press, [i32; 4])>>>);
 
 impl StopButton {
     /// Only the one that stops.
+    #[cfg(any(windows,test))]
     pub fn set(&self, area: Option<[i32; 4]>) {
         self.set_all(area.map(|a| (Press::Stop, a)).into_iter().collect());
     }
@@ -170,6 +183,12 @@ pub fn way_in(to: (i32, i32), on: [i32; 4]) -> (i32, i32) {
     (to.0 + (dx * part).round() as i32, to.1 + (dy * part).round() as i32)
 }
 
+#[cfg(target_os = "macos")]
+#[path = "mac/overlay.rs"]
+mod native;
+#[cfg(windows)]
+mod native {
+use super::*;
 enum Cmd {
     At(i32, i32),
     Press,
@@ -560,3 +579,8 @@ mod tests {
         }
     }
 }
+
+}
+pub use native::Overlay;
+#[cfg(windows)]
+pub use native::{display, scaling};

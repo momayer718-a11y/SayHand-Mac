@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "SayHand sends spoken commands to your configured speech provider. You can use text instead.";
+"NSScreenCaptureUsageDescription" = "SayHand sends relevant screen images to your configured vision provider during a session.";

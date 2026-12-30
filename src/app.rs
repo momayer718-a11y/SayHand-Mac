@@ -12,15 +12,20 @@ use crate::prompts::{Home, read_text};
 use crate::trouble::{Cure, Trouble};
 use crate::ui::{Face, Front, t};
 use crate::{Args, settings_window, tray, ui};
-use anyhow::{Context, Result};
+use anyhow::Result;
+#[cfg(windows)]
+use anyhow::Context;
 use futures_util::FutureExt;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+#[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+#[cfg(windows)]
 use windows::Win32::System::Threading::CreateMutexW;
+#[cfg(windows)]
 use windows::core::w;
 
 /// So long the work gets to let go of everything.
@@ -141,7 +146,7 @@ impl App {
         self.ball.told(f);
     }
 
-    fn send(&self, ev: Ev) {
+    pub(crate) fn send(&self, ev: Ev) {
         if let Some(tx) = &*self.work.lock().unwrap() {
             let _ = tx.send(ev);
         }
@@ -169,11 +174,16 @@ impl App {
     }
 
     pub fn pause(&self, yes: bool) {
+        #[cfg(target_os="macos")]
+        crate::input_hook::dispatch(GuardEv::Session(!yes));
+        #[cfg(windows)]
         self.send(Ev::Guard(GuardEv::Session(!yes)));
     }
 
     /// The work has begun.
     pub fn up(&self, tx: UnboundedSender<Ev>, heard: Heard) {
+        #[cfg(target_os="macos")]
+        self.ball.engine(Engine::On);
         *self.heard.lock().unwrap() = heard;
         *self.work.lock().unwrap() = Some(tx);
         self.greet();
@@ -236,7 +246,7 @@ impl App {
         let _ = self.orders.send(Order::Quit);
     }
 
-    fn wish(self: &Arc<Self>, w: Wish) {
+    pub(crate) fn wish(self: &Arc<Self>, w: Wish) {
         match w {
             Wish::Line(l) => self.send(Ev::Typed(Typed::Line(l))),
             Wish::Press(Press::Menu) => self.menu(),
@@ -284,7 +294,12 @@ async fn work(app: &Arc<App>, orders: &mut UnboundedReceiver<Order>) -> End {
         Ok(x) => x,
         Err(e) => return End::Failed(format!("{e:#}")),
     };
+    #[cfg(windows)]
     let args = Args { rest: vec!["--execute".into(), "--start".into()] };
+    // A launch, settings change or interrupted connection is not consent to stream.
+    // A user gesture (session hotkey, menu item, push-to-talk or typed task) starts it.
+    #[cfg(target_os="macos")]
+    let args = Args { rest: vec!["--execute".into()] };
     let run = AssertUnwindSafe(crate::run(cfg, prompts, args, Some(app.clone()))).catch_unwind();
     tokio::pin!(run);
     let (mut again, mut at_once, mut tick) = (false, false, tokio::time::interval(Duration::from_millis(300)));
@@ -390,7 +405,9 @@ async fn engine(app: Arc<App>, mut orders: UnboundedReceiver<Order>) {
 /// The whole program, until the user leaves it. `guide`: with the first steps, even if they have been done before.
 pub fn start(guide: bool) -> Result<()> {
     // the handle is never closed, so the name is taken as long as we are there
+    #[cfg(windows)]
     let only = unsafe { CreateMutexW(None, false, w!("Local\\SayHand")) }.context("CreateMutexW");
+    #[cfg(windows)]
     if only.is_ok() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         if let Some(h) = tray::other() {
             tray::wake(h);
@@ -399,6 +416,8 @@ pub fn start(guide: bool) -> Result<()> {
     }
     let home = Home::of_the_program()?;
     home.prepare()?;
+    #[cfg(target_os="macos")]
+    let _lock = crate::mac::instance(&home.0)?;
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let (orders, orders_rx) = unbounded_channel();
     let (buttons, wishes) = (StopButton::default(), orders.clone());
@@ -428,6 +447,8 @@ pub fn start(guide: bool) -> Result<()> {
             app.told(f);
         }
     });
+    #[cfg(target_os="macos")]
+    crate::mac::register(&app);
     let (working, handle) = (app.clone(), runtime.handle().clone());
     let engine = std::thread::spawn(move || {
         handle.block_on(engine(working.clone(), orders_rx));

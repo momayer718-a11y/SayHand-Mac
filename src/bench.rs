@@ -20,15 +20,28 @@ pub fn percentile(v: &mut [u64], p: f64) -> u64 {
 
 pub async fn run(cfg: Config, auth: Auth, prompts: Prompts, meta: &Path, dir: &Path, limit: Option<usize>) -> Result<()> {
     let pages: Value = serde_json::from_str(&std::fs::read_to_string(meta)?)?;
+    // Validate the whole manifest before the first paid request. Never read
+    // a screenshot outside the explicitly supplied test-data directory.
+    let dir = dir.canonicalize()?;
+    let pages = pages.as_object().context("应为 JSON 对象")?;
+    for (page, targets) in pages {
+        let file = dir.join(format!("{page}.png")).canonicalize()?;
+        anyhow::ensure!(file.is_file() && file.starts_with(&dir), "图片不在指定目录内");
+        for target in targets.as_array().context("应为 JSON 数组")? {
+            let b = target["box"].as_array().context("缺少目标框")?;
+            anyhow::ensure!(b.len()==4 && b.iter().all(|n|n.as_f64().is_some_and(|v|v.is_finite() && v>=0.0))
+                && b[0].as_f64()<=b[2].as_f64() && b[1].as_f64()<=b[3].as_f64(), "目标框应为 [左, 上, 右, 下]");
+        }
+    }
     let logs = Path::new(&cfg.log.dir);
-    let log = Log::open(logs, true)?;
+    let log = Log::open(logs, cfg.log.text)?;
     let ledger = Ledger::open(&logs.join("costs.jsonl"), cfg.budget.for_tests(), cfg.provider.price.clone())?.on_plan(auth.plan().is_some());
     let vision = Vision { http: client()?, auth, provider: cfg.provider.clone(), quality: cfg.screen.jpeg_quality, prompts: Arc::new(prompts), case: Case { small: cfg.provider.small_height > 0, parts: cfg.provider.api == Api::DeepSeek, twice: cfg.provider.second_look, ..Case::default() }, line: None };
     let mut sent = (0, 0);
     let mut closer = 0;
     vision.warm().await;
     let (mut ready, mut hits, mut n) = (vec![], 0, 0);
-    'all: for (page, targets) in pages.as_object().context("应为 JSON 对象")? {
+    'all: for (page, targets) in pages {
         let frame = Arc::new(Frame::load(&dir.join(format!("{page}.png")))?);
         for t in targets.as_array().context("应为 JSON 数组")? {
             if limit.is_some_and(|l| n >= l) {

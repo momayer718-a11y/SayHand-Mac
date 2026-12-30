@@ -1,5 +1,7 @@
 # SayHand
 
+> **macOS branch** · [Mac setup and usage](README-macOS.md) · [Validation](docs/macOS-verification.md). The original Windows guide follows below.
+
 [中文](README.md) | **English**
 
 Operate a Windows PC by voice. You say what you want; a model looks at screenshots and uses the mouse and keyboard for you, or draws on the screen to show you how.

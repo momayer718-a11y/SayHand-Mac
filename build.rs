@@ -2,6 +2,34 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets");
+    println!("cargo:rerun-if-changed=defaults");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=scripts/mac_defaults.py");
+        let out = std::env::var("OUT_DIR").unwrap();
+        assert!(
+            std::process::Command::new("/usr/bin/python3")
+                .args(["scripts/mac_defaults.py", &out])
+                .status()
+                .unwrap()
+                .success()
+        );
+        println!("cargo:rustc-env=SAYHAND_DEFAULTS={out}/defaults");
+        println!("cargo:rerun-if-changed=macos");
+        println!("cargo:rerun-if-changed=scripts/native.sh");
+        println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+        let exit = std::process::Command::new("/bin/bash")
+            .arg("scripts/native.sh")
+            .arg(std::env::var_os("OUT_DIR").unwrap())
+            .status()
+            .expect("Swift compiler");
+        assert!(exit.success(), "Swift build failed");
+    }
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        println!(
+            "cargo:rustc-env=SAYHAND_DEFAULTS={}/defaults",
+            std::env::var("CARGO_MANIFEST_DIR").unwrap()
+        );
+    }
     if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
         return;
     }

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+    <key>CFBundleExecutable</key><string>sayhand</string>
+    <key>CFBundleIdentifier</key><string>app.sayhand.mac</string>
+    <key>CFBundleName</key><string>SayHand</string>
+    <key>CFBundleDisplayName</key><string>SayHand</string>
+    <key>CFBundleIconFile</key><string>SayHand</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.2.0</string>
+    <key>CFBundleVersion</key><string>14</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>SayHand 用麦克风接收语音指令。说话内容会发给你配置的语音服务。可改用文字输入。</string>
+    <key>NSScreenCaptureUsageDescription</key><string>SayHand 通过屏幕图像定位目标。会话中需要的画面将发给你配置的视觉服务。</string>
+    <key>NSHumanReadableCopyright</key><string>Based on SayHand © 2026 Lenfaa, MIT License. Independent macOS port.</string>
+</dict>
+</plist>

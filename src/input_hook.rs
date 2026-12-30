@@ -2,17 +2,24 @@
 //! A real click, a turn of the wheel or a key press means the user takes over: the executor stops before the next event.
 use crate::annotate::Watch;
 use crate::chord::Chord;
-use crate::keys::{ALT, CTRL, Combo, Hold, ESC, MOUSE4, MOUSE5, RIGHT_ALT, SHIFT, modifier};
+use crate::keys::{Combo, Hold, ESC, MOUSE4, MOUSE5, RIGHT_ALT, modifier};
+#[cfg(windows)]
+use crate::keys::{ALT, CTRL, SHIFT};
 use crate::pointer_lease::{Lease, Verdict};
 use crate::overlay::{Press, StopButton};
 use anyhow::{Result, anyhow};
+#[cfg(windows)]
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows::Win32::System::Threading::GetCurrentThreadId;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Windows repeats a key that is held at least this often, whatever the user has set.
@@ -27,6 +34,8 @@ pub enum Touch {
     Key,
     Button,
     Wheel,
+    #[cfg(target_os = "macos")]
+    Motion,
 }
 
 impl std::fmt::Display for Touch {
@@ -35,6 +44,8 @@ impl std::fmt::Display for Touch {
             Self::Key => "键盘输入",
             Self::Button => "鼠标点击",
             Self::Wheel => "滚轮",
+            #[cfg(target_os = "macos")]
+            Self::Motion => "移动鼠标",
         })
     }
 }
@@ -279,6 +290,12 @@ impl Core {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[path = "mac/input_hook.rs"]
+mod native;
+#[cfg(windows)]
+mod native {
+use super::*;
 fn held() -> u8 {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     [CTRL, ALT, SHIFT, 0x5B, 0x5C].into_iter().filter(|&k| unsafe { GetAsyncKeyState(k as i32) } < 0).fold(0, |m, k| m | modifier(k))
@@ -395,6 +412,9 @@ pub fn start(core: Core, generation: Arc<AtomicU64>, on: impl Fn(GuardEv) + Send
     rx.recv()?
 }
 
+
+}
+pub use native::start;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -684,3 +704,6 @@ mod tests {
         assert_eq!(c.key(vk("enter").unwrap(), true, true, t), (None, false), "the model cannot confirm for the user");
     }
 }
+
+#[cfg(target_os="macos")]
+pub use native::{dispatch,invalidate,guard_check};

@@ -482,7 +482,7 @@ pub mod tests {
         };
         let p = provider("");
         assert_eq!((p.api, p.strict().as_deref(), p.at("models").as_str()), (Api::DeepSeek, Some("https://api.deepseek.com/beta/responses"), "https://api.deepseek.com/models"));
-        assert_eq!(provider("[provider.deepseek]\nurl = \"https://example.com/v1\"").strict(), None, "somebody else's address is taken as it is");
+        assert_eq!(provider("[provider.deepseek]\nurl = \"https://example.com/v1\"\nkey_env = \"COMPAT_TEST_API_KEY\"").strict(), None, "somebody else's address is taken as it is");
         std::fs::remove_dir_all(&dir).unwrap();
         // strict, usual, what comes back, and whether it is the usual one from then on
         for (strict, usual, back, loose) in [(200, 500, 200, false), (429, 200, 429, false), (404, 200, 200, true), (400, 400, 400, false)] {

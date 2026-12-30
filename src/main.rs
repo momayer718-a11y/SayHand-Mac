@@ -1,17 +1,23 @@
 // a program with windows: no console flashes up when it is started from the desktop
-#![cfg_attr(not(test), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+#[cfg(target_os="macos")]
+mod mac;
 
 mod accounts;
 mod action;
 mod agent;
 mod annotate;
 mod annotate_demo;
+#[cfg_attr(target_os = "macos", path = "mac/annotate_window.rs")]
 mod annotate_window;
 mod app;
 mod audio;
 mod auth;
+#[cfg_attr(target_os = "macos", path = "mac/ball.rs")]
 mod ball;
 mod bench;
+#[cfg_attr(target_os = "macos", path = "mac/capture.rs")]
 mod capture;
 mod chatgpt;
 mod chord;
@@ -39,17 +45,22 @@ mod pointer_lease;
 mod prompts;
 mod proxy;
 mod replay;
+#[cfg_attr(target_os = "macos", path = "mac/settings_window.rs")]
 mod settings_window;
 mod sim;
+#[cfg_attr(target_os = "macos", path = "mac/start_menu.rs")]
 mod start_menu;
 mod track;
 mod transcriber;
+#[cfg_attr(target_os = "macos", path = "mac/tray.rs")]
 mod tray;
 mod trouble;
+#[cfg_attr(target_os = "macos", path = "mac/type_box.rs")]
 mod type_box;
 mod ui;
 mod vision;
 mod voice;
+#[cfg_attr(target_os = "macos", path = "mac/wincrypt.rs")]
 mod wincrypt;
 mod write_along;
 
@@ -60,8 +71,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
+#[cfg(windows)]
 use windows::Win32::System::Console::*;
+#[cfg(windows)]
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
 const HELP: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"), " — 语音控制 Windows 桌面
@@ -77,7 +91,7 @@ const HELP: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"
   guide            打开程序，再走一遍第一次使用时的引导
   restore          恢复默认设置和提示词，当前文件移到 backup-<时间>/
   prompt           输出发给模型的提示词和工具定义
-  mic              测量各麦克风的音量，不保存、不联网
+  mic [--wav 文件] 测量麦克风音量，或离线测量 PCM16 WAV，不保存、不联网
   cursor           演示光标叠加层
   annotate-demo    演示屏幕标注；--png <目录> 输出为图片
   bench <targets.json> <图片目录> [--limit <n>]    测量点击命中率和延迟，产生费用
@@ -93,6 +107,7 @@ run 的选项：
   --mic <名称>         麦克风名称的一部分
 
 测试选项（不能与 --execute 同用）：
+  --sim-stdin           从标准输入读取模拟指令，需 --sim 和按键模式
   --sim <文件>         用模拟桌面代替真实屏幕，如 testdata/sim/sim.json
   --state <名称>       模拟桌面的初始画面
   --wav <文件>         用 PCM16 WAV 代替麦克风
@@ -126,6 +141,7 @@ impl Args {
 }
 
 /// Write into the terminal the command was typed in, unless the output goes somewhere else.
+#[cfg(windows)]
 fn use_terminal() {
     unsafe {
         let elsewhere = GetStdHandle(STD_OUTPUT_HANDLE).is_ok_and(|h| !h.is_invalid() && matches!(GetFileType(h), FILE_TYPE_DISK | FILE_TYPE_PIPE));
@@ -136,6 +152,7 @@ fn use_terminal() {
 }
 
 /// Selecting text in the console would freeze our output, and with it the whole program.
+#[cfg(windows)]
 fn disable_quick_edit() {
     unsafe {
         if let Ok(h) = GetStdHandle(STD_INPUT_HANDLE) {
@@ -271,6 +288,8 @@ fn check(cfg: &config::Config) -> Result<()> {
     for (_, m) in audio::mics() {
         println!("  可用：{m}");
     }
+    #[cfg(target_os="macos")]
+    mac::print_permissions();
     let all = displays::list();
     for (i, d) in all.iter().enumerate() {
         println!("{}：{}x{}，({}, {})，{}%", displays::name_zh(&all, i), d.w, d.h, d.x, d.y, d.scale);
@@ -290,6 +309,8 @@ fn price_hint(cfg: &config::Config) {
 }
 
 fn mic(cfg: &config::Config) -> Result<()> {
+    #[cfg(target_os="macos")]
+    anyhow::ensure!(audio::microphone_allowed(), "未启用麦克风。请在「系统权限」授权，或使用 mic --wav 离线测试 / Microphone access unavailable");
     let names: Vec<_> = audio::mics().into_iter().map(|m| m.1.name).collect();
     if names.is_empty() {
         bail!("未找到麦克风");
@@ -313,7 +334,7 @@ fn mic(cfg: &config::Config) -> Result<()> {
             (_, l) if l < level_meter::VOICE => format!("仅底噪，最大 {db} dB"),
             _ => format!("有声音，最大 {db} dB"),
         };
-        println!("{}. {}{}：{word}", i + 1, h.info.name, if h.info.default { "（Windows 默认）" } else { "" });
+        println!("{}. {}{}：{word}", i + 1, h.info.name, if h.info.default { "（系统默认）" } else { "" });
         log.ev("mic_test", serde_json::json!({"name": h.info.name, "default": h.info.default, "samples": h.samples, "loudest_db": db, "error": h.error}));
         if h.loudest >= level_meter::VOICE && best.is_none_or(|b| h.loudest > b.loudest) {
             best = Some(h);
@@ -331,11 +352,18 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
     let execute = args.flag("--execute");
     let (wav, sim_file, state) = (args.value("--wav")?, args.value("--sim")?, args.value("--state")?);
     let early_audio = args.flag("--early-audio");
+    let sim_stdin=args.flag("--sim-stdin");
+    if sim_stdin && (sim_file.is_none() || !cfg.whole() || wav.is_some()){
+        bail!("--sim-stdin 只适用于 --sim 且 live 为空的文字会话");
+    }
+    if sim_file.is_some() && wav.is_none() && !cfg.whole(){
+        bail!("模拟桌面使用语音时请指定 --wav，以免无意中打开麦克风");
+    }
     if let Some(m) = args.value("--mic")? {
         cfg.audio.microphone = m;
     }
     let once = args.value("--once")?.map(|s| s.parse::<u64>()).transpose()?.map(Duration::from_secs);
-    let touch = args.value("--touch-at")?.map_or(Ok(vec![]), |s| s.split(';').map(touch_at).collect::<Result<Vec<_>>>())?.into();
+    let touch: std::collections::VecDeque<_> = args.value("--touch-at")?.map_or(Ok(vec![]), |s| s.split(';').map(touch_at).collect::<Result<Vec<_>>>())?.into();
     let shots = args.value("--shots")?;
     let mut say = std::collections::VecDeque::new();
     while let Some(s) = args.value("--say")? {
@@ -345,15 +373,12 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
         bail!("--say 需要将 live 设为 \"\"");
     }
     // tests neither see nor change what is kept about the user, unless they are told where to find something else
-    let memory = match args.value("--memory")? {
-        Some(dir) => Some(memory::Memory::at(Path::new(&dir), cfg.memory.keep_days)),
-        None if wav.is_some() || sim_file.is_some() || once.is_some() || !say.is_empty() => None,
-        None => memory::Memory::usual(cfg.memory.keep_days),
-    };
+    let memory_dir = args.value("--memory")?;
     let autostart = args.flag("--start") || wav.is_some() || !say.is_empty();
     args.done()?;
-    if execute && (wav.is_some() || sim_file.is_some() || !say.is_empty()) {
-        bail!("--execute 不能与 --wav、--sim、--say 同用");
+    if execute && (wav.is_some() || sim_file.is_some() || !say.is_empty() || !touch.is_empty()
+        || shots.is_some() || state.is_some() || early_audio || once.is_some() || memory_dir.is_some()) {
+        bail!("--execute 不能与测试选项同用");
     }
     let (toggle, confirm) = (keys::Combo::parse(&cfg.hotkeys.toggle)?, keys::Combo::parse(&cfg.hotkeys.confirm)?);
     if toggle.main().is_none() || confirm.main().is_none() || toggle.same(&confirm) {
@@ -371,6 +396,14 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
     let dir = PathBuf::from(&cfg.log.dir);
     let log = log::Log::start(&cfg.log)?;
     let auth = authorize(&cfg).await?;
+    let memory = match memory_dir {
+        Some(dir) => Some(memory::Memory::at(Path::new(&dir), cfg.memory.keep_days)),
+        None if wav.is_some() || sim_file.is_some() || once.is_some() || !say.is_empty() => None,
+        #[cfg(windows)]
+        None => memory::Memory::usual(cfg.memory.keep_days),
+        #[cfg(target_os="macos")]
+        None => Some(memory::Memory::profile(&mac::home().context("缺少 HOME")?,&cfg.provider,&auth,cfg.memory.keep_days)?),
+    };
     let testing = wav.is_some() || sim_file.is_some();
     let ledger = ledger::Ledger::open(&dir.join("costs.jsonl"), if testing { cfg.budget.for_tests() } else { cfg.budget.clone() }, cfg.provider.price.clone())?.on_plan(auth.plan().is_some());
     let http = vision::client()?;
@@ -379,7 +412,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
         let names = if sim_file.is_some() { Ok(sim::PROGRAMS.map(String::from).to_vec()) } else { start_menu::programs() };
         match names {
             Ok(names) => live.apps = Arc::new(names),
-            Err(e) => println!("开始菜单读取失败，仍由文字请求判断要打开的程序：{e:#}"),
+            Err(e) => println!("读取应用列表失败，仍由文字请求判断要打开的程序：{e:#}"),
         }
     }
     // only a key that is good for something is taken away from the other programs
@@ -496,6 +529,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
             Hearing::Open(s) => println!("语音：直接说话，{}；没有人说话时不联网", s.name()),
         }
         println!("模式：{}", if execute { "执行" } else { "仅记录" });
+    #[cfg(windows)]
         if execute && !input::we_are_elevated() {
             println!("权限：非管理员，无法操作以管理员身份运行的窗口");
         }
@@ -506,7 +540,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
     }
     let source = wav.map_or_else(|| audio::Source::Mic(cfg.audio.microphone.clone()), |w| audio::Source::Wav(w.into()));
     let mut mic = String::new();
-    if matches!(source, audio::Source::Mic(_)) {
+    if sim.is_none() && matches!(source, audio::Source::Mic(_)) {
         // a wrong name should fail now, not after the hotkey; but whoever can type gets along without a microphone
         match audio::find_mic(&cfg.audio.microphone) {
             Ok((_, m)) => {
@@ -526,7 +560,7 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
     let pages = frame_history::Pages::start(store.clone(), move || front.as_ref().map_or_else(input::real_front_title, |s| s.state()));
     let opts = Opts { source, sim, execute, early_audio, once, autostart, mic, touch, say };
     let typing = tx.clone();
-    let _terminal = (whole && face.is_none()).then(|| console_input::start(move |t| drop(typing.send(Ev::Typed(t)))));
+    let _terminal = (whole && face.is_none() && (opts.sim.is_none() || sim_stdin)).then(|| console_input::start(move |t| drop(typing.send(Ev::Typed(t)))));
     if let Some(a) = &face {
         a.up(tx.clone(), match &hearing {
             Hearing::Always { .. } | Hearing::Open(_) => app::Heard::Always,
@@ -542,27 +576,48 @@ async fn run(mut cfg: config::Config, prompts: prompts::Prompts, mut args: Args,
 
 /// Without arguments the program has its interface, with them it is a command for the terminal.
 fn main() -> Result<()> {
+    #[cfg(target_os="macos")]
+    {
+        unsafe { libc::umask(0o077); }
+        return mac::launch();
+    }
+    #[cfg(windows)]
+    program()
+}
+
+fn program() -> Result<()> {
     let args = Args { rest: std::env::args().skip(1).collect() };
+    #[cfg(windows)]
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let guide = args.rest == ["guide"];
     if guide || args.rest.is_empty() {
         // nobody would see it anywhere else
         return app::start(guide).inspect_err(|e| settings_window::complain(&format!("{e:#}")));
     }
+    #[cfg(windows)]
     use_terminal();
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(command(args))
 }
 
 async fn command(mut args: Args) -> Result<()> {
     if args.flag("--help") || args.flag("-h") {
+        #[cfg(windows)]
         println!("{HELP}");
+        #[cfg(target_os="macos")]
+        println!("{}\n  models --api     联网比对已配置的 API 模型清单，不发送截图或语音\n  permissions      检查系统权限（不申请）\n  mac-self-test    离线检查原生桥接、渲染和键位\n  mac-keychain-test 使用独立临时项目验证钥匙串\n  mac-input-test   仅向自身进程发送测试按键\n  mac-guard-test   离线验收 100 次打断与焦点变更\n  mac-practice     运行离线演示，--verify 自动验收，--en 英文\n  mac-calibrate    仅采集自身网格并测量每屏 25 个点",HELP.replace("Windows 桌面","macOS 桌面").replace("程序目录下", "用户配置目录下"));
         return Ok(());
     }
+    #[cfg(windows)]
     disable_quick_edit();
     // the files the user edits are beside the program, or beside the settings that were named
     let own = args.value("--config")?.map(PathBuf::from);
     let home = own.as_ref().map_or_else(prompts::Home::of_the_program, |p| Ok(prompts::Home(p.parent().unwrap_or(Path::new("")).into())))?;
     if args.rest.first().is_some_and(|a| a == "restore") {
+        args.rest.remove(0);
+        args.done()?;
+        if let Some(path) = own {
+            anyhow::ensure!(path.file_name() == Some(std::ffi::OsStr::new("settings.toml")), "restore 只重置 settings.toml 和 prompts，未修改任何文件");
+        }
         println!("已恢复默认设置，原文件在 {}", home.restore()?.display());
         return Ok(());
     }
@@ -604,11 +659,32 @@ async fn command(mut args: Args) -> Result<()> {
             args.done()?;
             models(&chatgpt::login(new).await?, &cfg).await
         }
-        "logout" => chatgpt::logout().await,
-        "models" => models(&chatgpt::Plan::open()?, &cfg).await,
-        "check" => check(&cfg),
-        "mic" => mic(&cfg),
-        "cursor" => cursor(&cfg),
+        "logout" => { args.done()?; chatgpt::logout().await },
+        #[cfg(target_os = "macos")]
+        "models" if args.flag("--api") => {
+            args.done()?;
+            println!("{}", mac::model_check::run(&cfg).await?);
+            Ok(())
+        }
+        "models" => { args.done()?; models(&chatgpt::Plan::open()?, &cfg).await },
+        "check" => { args.done()?; check(&cfg) },
+        "mic" => {
+            let sample = args.value("--wav")?;
+            args.done()?;
+            if let Some(path) = sample {
+                let blocks = audio::read_wav(Path::new(&path))?;
+                let n: usize = blocks.iter().map(Vec::len).sum();
+                anyhow::ensure!(n > 0, "WAV 没有音频样本");
+                let loudest = blocks.iter().map(|v| audio::peak(v)).fold(0.0_f32, f32::max);
+                println!("WAV · {} Hz · {:.2} s · peak {} dB · offline", audio::RATE, n as f64 / f64::from(audio::RATE), level_meter::db(loudest));
+                #[cfg(target_os="macos")]
+                println!("VAD {}", serde_json::json!({"rate":audio::RATE,"ranges":voice::regions(&blocks)}));
+                Ok(())
+            } else {
+                mic(&cfg)
+            }
+        },
+        "cursor" => { args.done()?; cursor(&cfg) },
         "annotate-demo" => {
             let png = args.value("--png")?;
             args.done()?;
@@ -618,6 +694,7 @@ async fn command(mut args: Args) -> Result<()> {
             }
         }
         "prompt" => {
+            args.done()?;
             let case = prompts::Case { screens: displays::list().len() > 1, small: cfg.provider.small_height > 0, parts: cfg.provider.api == config::Api::DeepSeek, twice: cfg.provider.second_look, ahead: cfg.whole(), ask_first: cfg.session.ask_first, elevated: input::we_are_elevated(), whole: cfg.whole(), film: cfg.model.film, open_task: cfg.live.open_task, memory: true, records: cfg.memory.keep_days > 0, english: cfg.lang() == config::Lang::En };
             println!("{:#}", vision::fixed_part(&prompts, case));
             Ok(())
@@ -626,6 +703,7 @@ async fn command(mut args: Args) -> Result<()> {
             let limit = args.value("--limit")?.map(|s| s.parse()).transpose()?;
             let meta = args.rest.first().context("缺少 targets.json")?.clone();
             let dir = args.rest.get(1).context("缺少图片目录")?.clone();
+            anyhow::ensure!(args.rest.len() == 2, "bench 仅接受 targets.json、图片目录和 --limit");
             {
                 let auth = authorize(&cfg).await?;
                 bench::run(cfg, auth, prompts, Path::new(&meta), Path::new(&dir), limit).await

@@ -26,14 +26,28 @@ struct Resampler {
     cut: f64,
     pos: f64,
     hist: Vec<f32>,
+    fixed: Option<Box<[(f64, f64); HALF * 2]>>,
 }
 
 const HALF: usize = 24;
 
 impl Resampler {
+    fn taps(d: f64, cut: f64) -> (f64, f64) {
+        let x = std::f64::consts::PI * d * cut;
+        let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+        let win = 0.5 + 0.5 * (std::f64::consts::PI * d / (HALF as f64 + 1.0)).cos();
+        (sinc, win)
+    }
+
     fn new(from: u32, to: u32) -> Self {
         let step = from as f64 / to as f64;
-        Self { step, cut: (1.0 / step).min(1.0) * 0.95, pos: HALF as f64, hist: vec![0.0; HALF] }
+        let cut = (1.0 / step).min(1.0) * 0.95;
+        // Integer decimation (e.g. CoreAudio 48 kHz to 24 kHz) has just
+        // one filter phase. Preserve the original order of multiplication.
+        let fixed = (step.fract() == 0.0).then(|| {
+            Box::new(std::array::from_fn(|i| Self::taps((i + 1) as f64 - HALF as f64, cut)))
+        });
+        Self { step, cut, pos: HALF as f64, hist: vec![0.0; HALF], fixed }
     }
 
     fn feed(&mut self, input: &[f32], out: &mut Vec<f32>) {
@@ -41,12 +55,16 @@ impl Resampler {
         while (self.pos as usize) + HALF < self.hist.len() {
             let c = self.pos as usize;
             let mut acc = 0.0;
-            for i in c + 1 - HALF..=c + HALF {
-                let d = i as f64 - self.pos;
-                let x = std::f64::consts::PI * d * self.cut;
-                let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
-                let win = 0.5 + 0.5 * (std::f64::consts::PI * d / (HALF as f64 + 1.0)).cos();
-                acc += self.hist[i] as f64 * sinc * win * self.cut;
+            let start = c + 1 - HALF;
+            if let Some(filter) = &self.fixed {
+                for (&sample, &(sinc, win)) in self.hist[start..=c + HALF].iter().zip(filter.iter()) {
+                    acc += sample as f64 * sinc * win * self.cut;
+                }
+            } else {
+                for i in start..=c + HALF {
+                    let (sinc, win) = Self::taps(i as f64 - self.pos, self.cut);
+                    acc += self.hist[i] as f64 * sinc * win * self.cut;
+                }
             }
             out.push(acc as f32);
             self.pos += self.step;
@@ -91,7 +109,7 @@ impl Chunker {
     }
 }
 
-/// Minimal RIFF reader: PCM16 only, any rate and channel count.
+/// PCM16 RIFF reader. Validate format and interleaving before resampling.
 pub fn read_wav(path: &Path) -> Result<Vec<Vec<i16>>> {
     let b = std::fs::read(path).with_context(|| format!("无法读取 {}", path.display()))?;
     if b.len() < 12 || &b[..4] != b"RIFF" || &b[8..12] != b"WAVE" {
@@ -100,25 +118,33 @@ pub fn read_wav(path: &Path) -> Result<Vec<Vec<i16>>> {
     let (mut i, mut fmt, mut out) = (12, None, vec![]);
     while i + 8 <= b.len() {
         let len = u32::from_le_bytes(b[i + 4..i + 8].try_into()?) as usize;
-        let body = &b[i + 8..(i + 8 + len).min(b.len())];
+        let body = b.get(i + 8..i + 8 + len).context("WAV 数据不完整")?;
         match &b[i..i + 4] {
             b"fmt " if body.len() >= 16 => {
                 let u16_at = |k: usize| u16::from_le_bytes([body[k], body[k + 1]]);
                 if (u16_at(0), u16_at(14)) != (1, 16) {
                     bail!("只支持 PCM16 的 wav");
                 }
-                fmt = Some((u32::from_le_bytes(body[4..8].try_into()?), u16_at(2) as usize));
+                let rate = u32::from_le_bytes(body[4..8].try_into()?);
+                let channels = u16_at(2) as usize;
+                anyhow::ensure!((1000..=768000).contains(&rate) && (1..=64).contains(&channels)
+                    && u16_at(12) as usize == 2 * channels, "WAV 采样率或声道格式无效");
+                fmt = Some((rate, channels));
             }
             b"data" => {
                 let (rate, ch) = fmt.context("wav 缺少 fmt 段")?;
+                anyhow::ensure!(!body.is_empty() && body.len() % (2*ch) == 0, "WAV 数据缺失或声道不完整");
                 let mut c = Chunker::new(rate, ch);
-                let pad = std::iter::repeat_n(0.0, (rate as usize / 10) * ch);
-                c.feed(body.as_chunks::<2>().0.iter().map(|s| i16::from_le_bytes(*s) as f32 / 32768.0).chain(pad), |v| out.push(v));
+                for block in body.chunks(2 * ch * 4096) {
+                    c.feed(block.as_chunks::<2>().0.iter().map(|s| i16::from_le_bytes(*s) as f32 / 32768.0), |v| out.push(v));
+                }
+                c.feed(std::iter::repeat_n(0.0, (rate as usize / 10) * ch), |v| out.push(v));
             }
             _ => {}
         }
         i += 8 + len + (len & 1);
     }
+    anyhow::ensure!(!out.is_empty(), "WAV 缺少音频样本");
     Ok(out)
 }
 
@@ -156,7 +182,7 @@ pub struct MicInfo {
 
 impl std::fmt::Display for MicInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let d = if self.default { "，Windows 默认" } else { "" };
+        let d = if self.default { "，系统默认" } else { "" };
         write!(f, "{}（{} Hz，{} 声道，{}{d}）", self.name, self.rate, self.channels, self.format)
     }
 }
@@ -167,7 +193,7 @@ enum Raw {
 }
 
 fn mic_info(dev: &cpal::Device) -> Result<(MicInfo, cpal::SupportedStreamConfig)> {
-    let cfg = dev.default_input_config().context("麦克风不可用，请检查 Windows 麦克风权限")?;
+    let cfg = dev.default_input_config().context("麦克风不可用，请检查系统麦克风权限")?;
     let default = cpal::default_host().default_input_device().is_some_and(|d| matches!((d.id(), dev.id()), (Ok(a), Ok(b)) if a == b));
     let name = dev.description().map_or_else(|_| dev.to_string(), |d| d.name().to_string());
     Ok((MicInfo { name, default, rate: cfg.sample_rate(), channels: cfg.channels() as usize, format: cfg.sample_format().to_string() }, cfg))
@@ -179,7 +205,7 @@ pub fn mics() -> Vec<(cpal::Device, MicInfo)> {
     devs.into_iter().filter_map(|d| mic_info(&d).ok().map(|(i, _)| (d, i))).collect()
 }
 
-/// An empty name means the Windows default, which also follows later changes of that default.
+/// An empty name follows the system default. A named microphone never falls back to another input.
 pub fn find_mic(want: &str) -> Result<(cpal::Device, MicInfo)> {
     if want.is_empty() {
         let dev = cpal::default_host().default_input_device().context("未找到麦克风")?;
@@ -187,8 +213,26 @@ pub fn find_mic(want: &str) -> Result<(cpal::Device, MicInfo)> {
         return Ok((dev, MicInfo { default: true, ..info }));
     }
     let all = mics();
-    let names = all.iter().map(|m| m.1.name.clone()).collect::<Vec<_>>().join("、");
-    all.into_iter().find(|m| m.1.name.to_lowercase().contains(&want.to_lowercase())).with_context(|| format!("未找到名称包含“{want}”的麦克风，可用：{names}"))
+    let names = all.iter().map(|m| m.1.name.as_str()).collect::<Vec<_>>();
+    let index = select_microphone(&names, want)?;
+    Ok(all.into_iter().nth(index).expect("index came from the same device list"))
+}
+
+/// Prefer the exact device selected in Settings. Refuse ambiguous substring matches.
+pub fn select_microphone(names: &[&str], want: &str) -> Result<usize> {
+    let part = want.to_lowercase();
+    let candidates = |exact: bool| names.iter().enumerate().filter_map(|(i, name)| {
+        let name = name.to_lowercase();
+        (if exact { name == part } else { name.contains(&part) }).then_some(i)
+    }).collect::<Vec<_>>();
+    for exact in [true, false] {
+        match candidates(exact).as_slice() {
+            [] => continue,
+            [i] => return Ok(*i),
+            _ => bail!("有多个名称匹配“{want}”的麦克风，请选择唯一的设备 / Ambiguous microphone name"),
+        }
+    }
+    bail!("未找到名称包含“{want}”的麦克风，可用：{}", names.join("、"))
 }
 
 fn build<T: cpal::SizedSample>(dev: &cpal::Device, cfg: cpal::StreamConfig, tx: Sender<Raw>) -> Result<cpal::Stream>
@@ -200,7 +244,15 @@ where
     Ok(dev.build_input_stream(cfg, data, move |e| drop(tx2.send(Raw::Err(e))), None)?)
 }
 
+#[cfg(target_os="macos")]
+pub fn microphone_allowed() -> bool {
+    unsafe extern "C" { fn sh_audio_access() -> bool; }
+    std::env::var_os("SAYHAND_AUDIO_FILES_ONLY").is_none() && unsafe { sh_audio_access() }
+}
+
 fn open(dev: &cpal::Device, tx: Sender<Raw>) -> Result<cpal::Stream> {
+    #[cfg(target_os="macos")]
+    anyhow::ensure!(microphone_allowed(), "请在「系统权限」里允许麦克风，或使用文字输入 / Allow microphone access in Permissions or use text");
     use cpal::SampleFormat as F;
     let cfg = mic_info(dev)?.1;
     let c = cfg.config();
@@ -228,6 +280,7 @@ pub fn peak(v: &[i16]) -> f32 {
 /// Runs until `stop`. Only a failure of the very first opening ends it; later ones are retried.
 fn mic_loop<S>(
     mut open: impl FnMut(Sender<Raw>) -> Result<(S, MicInfo)>,
+    mut route_changed: impl FnMut(&S) -> Option<String>,
     tx: &UnboundedSender<Vec<i16>>,
     on: &impl Fn(AudioEv),
     stop: &AtomicBool,
@@ -237,16 +290,23 @@ fn mic_loop<S>(
     while !stop.load(Ordering::Relaxed) {
         let (raw_tx, raw) = channel();
         let why = match open(raw_tx) {
-            Ok((_stream, info)) => {
+            Ok((stream, info)) => {
                 let mut chunker = Chunker::new(info.rate, info.channels);
                 on(AudioEv::Opened(info));
                 if let Some(f) = first.take() {
                     let _ = f.send(Ok(()));
                 }
                 let mut last = Instant::now();
+                let mut checked = last;
                 loop {
                     if stop.load(Ordering::Relaxed) {
                         return;
+                    }
+                    if checked.elapsed() >= Duration::from_millis(500) {
+                        checked = Instant::now();
+                        if let Some(why) = route_changed(&stream) {
+                            break why;
+                        }
                     }
                     match raw.recv_timeout(Duration::from_millis(50)) {
                         Ok(Raw::Data(d)) => {
@@ -359,9 +419,27 @@ pub fn start(src: &Source, tx: UnboundedSender<Vec<i16>>, on: impl Fn(AudioEv) +
             std::thread::spawn(move || {
                 let open = |raw| {
                     let (dev, info) = find_mic(&want)?;
-                    Ok((open(&dev, raw)?, info))
+                    #[cfg(target_os="macos")]
+                    let route = if want.is_empty() { dev.id().ok() } else { None };
+                    #[cfg(not(target_os="macos"))]
+                    let route = ();
+                    Ok(((open(&dev, raw)?, route), info))
                 };
-                mic_loop(open, &tx, &on, &s2, first_tx)
+                // CoreAudio may keep a previously selected device delivering samples
+                // when the user switches the system input to/from a headset.
+                mic_loop(open, |(_, _original)| {
+                    #[cfg(target_os="macos")]
+                    {
+                        if !microphone_allowed() {
+                            crate::input_hook::invalidate();
+                            return Some("麦克风权限已撤销 / Microphone access revoked".into());
+                        }
+                        if _original.is_some() && cpal::default_host().default_input_device().and_then(|d| d.id().ok()).as_ref() != _original.as_ref() {
+                            return Some("系统默认麦克风已切换 / Default input changed".into());
+                        }
+                    }
+                    None
+                }, &tx, &on, &s2, first_tx)
             });
             first.recv().context("麦克风线程退出")??;
         }
@@ -373,12 +451,52 @@ pub fn start(src: &Source, tx: UnboundedSender<Vec<i16>>, on: impl Fn(AudioEv) +
 mod tests {
     use super::*;
 
+    #[test]
+    fn named_input_does_not_silently_switch_to_a_different_device() {
+        let list = ["USB 2", "USB", "Built-in microphone"];
+        assert_eq!(select_microphone(&list, "usb").unwrap(), 1);
+        assert_eq!(select_microphone(&list, "built-in").unwrap(), 2);
+        assert!(select_microphone(&list, "us").is_err());
+        assert!(select_microphone(&list, "Bluetooth").is_err());
+        assert!(select_microphone(&["USB", "USB"], "USB").is_err());
+    }
+
     fn tone(rate: u32, hz: f64, ch: usize) -> Vec<f32> {
         (0..rate as usize).flat_map(|i| std::iter::repeat_n((i as f64 * hz * std::f64::consts::TAU / rate as f64).sin() as f32 * 0.5, ch)).collect()
     }
 
     fn rms(v: &[i16]) -> f64 {
         (v.iter().map(|&x| (x as f64 / 32767.0).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+    }
+
+    #[test]
+    fn integer_decimation_preserves_every_sample_across_packet_boundaries() {
+        for rate in [48000, 96000, 192000] {
+            let mut fast = Resampler::new(rate, RATE);
+            let mut reference = Resampler::new(rate, RATE);
+            assert!(fast.fixed.is_some());
+            reference.fixed = None;
+            let mut seed = 52_u32;
+            let (mut got, mut want) = (Vec::new(), Vec::new());
+            for size in [1, 19, 22, 127, 480, 511, 3072, 2048, 1, 960] {
+                let input: Vec<_> = (0..size).map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed as i32) as f32 / 2147483648.0
+                }).collect();
+                fast.feed(&input, &mut got);
+                reference.feed(&input, &mut want);
+                assert_eq!(got.len(), want.len());
+                assert!(got.iter().zip(&want).all(|(a,b)| a.to_bits()==b.to_bits()), "{rate}, {size}");
+            }
+            assert!(!got.is_empty());
+        }
+    }
+
+    #[test]
+    fn non_integer_input_rates_keep_fractional_filter_phases() {
+        for rate in [8000, 16000, 22050, 44100, 88200] {
+            assert!(Resampler::new(rate, RATE).fixed.is_none());
+        }
     }
 
     #[test]
@@ -433,10 +551,27 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(ms));
                 stop.store(true, Ordering::Relaxed);
             });
-            mic_loop(open, &tx, &on, &stop, first);
+            mic_loop(open, |_| None, &tx, &on, &stop, first);
         });
         up.recv().unwrap().unwrap();
         (seen.into_inner().unwrap(), std::iter::from_fn(|| rx.try_recv().ok()).count())
+    }
+
+    #[test]
+    fn microphone_reopens_when_the_route_changes_even_if_the_old_route_is_alive() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (init, ready) = channel();
+        let stop = AtomicBool::new(false);
+        let mut count = 0;
+        let mut changes = 0;
+        let open = |sender: Sender<Raw>| {
+            count += 1;
+            if count == 2 { stop.store(true, Ordering::Relaxed); }
+            Ok((sender, MicInfo { name: "test".into(), default: true, rate: 24000, channels: 1, format: "f32".into() }))
+        };
+        mic_loop(open, |_| { changes += 1; Some("route changed".into()) }, &tx, &|_| {}, &stop, init);
+        ready.recv().unwrap().unwrap();
+        assert_eq!((count, changes), (2, 1));
     }
 
     fn sound(tx: &Sender<Raw>) {
