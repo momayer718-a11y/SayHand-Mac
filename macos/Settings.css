@@ -23,6 +23,9 @@ button:disabled{cursor:default}
 .mac-entry{border:0;border-radius:8px;font-size:14px;color:var(--sub);padding:8px 10px;cursor:pointer;background:none}
 .mac-entry:hover,.mac-entry:focus-visible{color:var(--ink);background:var(--soft)}
 .mac-detail{margin:26px 0 0;color:var(--sub);font-size:14px;line-height:1.55}
+.mac-loading{margin:auto 0;text-align:center}
+.mac-loading h1{font-size:22px;font-weight:500}
+.mac-loading p{max-width:310px;margin:12px auto 0;color:var(--sub);line-height:1.6}
 /* WebKit can suspend compositor animations when the window is occluded.
    Keep form fields and navigation legible in the very first frame. */
 @keyframes mac-enter{from{opacity:.9;transform:translateX(4px)}to{opacity:1;transform:none}}

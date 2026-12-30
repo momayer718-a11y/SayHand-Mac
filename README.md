@@ -8,7 +8,7 @@
 
 | 版本 | 说明 |
 | --- | --- |
-| [`macos`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos) | 第 15 版，面向 Apple Silicon 和 macOS 14 及以上。支持边执行边显示语音与任务进度 |
+| [`macos`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos) | 第 16 版，面向 Apple Silicon 和 macOS 14 及以上。语音与任务进度分开显示，启动时在后台读取账号 |
 | [`macos-v0.2.0-build.14`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos-v0.2.0-build.14) | 第 14 版完整源码，基于上游 [`7a3c779`](https://github.com/Lenfaa/SayHand/commit/7a3c779adc402fa5731fdbd4f8d1de0f37a43a3b) |
 | [`main`](https://github.com/momayer718-a11y/SayHand-Mac/tree/main) | 保留创建 Fork 时的上游分支，方便比较原版和移植版 |
 

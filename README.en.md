@@ -8,6 +8,8 @@ This is an independent Apple Silicon port of [Lenfaa/SayHand](https://github.com
 
 The deployment target is macOS 14. Build 14 was exercised on macOS 27.3. Local builds use an ad hoc signature and have not been notarized by Apple.
 
+After an update, macOS may ask for Keychain access and desktop permissions again. Build 16 loads the initial account settings in the background so the permissions window remains available. Only respond to a Keychain request in the macOS system dialog after verifying the application and item.
+
 Open the waveform icon in the menu bar and choose **Offline practice** to explore the app without a model account. Before enabling desktop control, check permissions inside the app, turn on per-action confirmation and set a budget. Try a blank document first.
 
 > [!WARNING]

@@ -5,7 +5,10 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
     signature,
 };
-use std::sync::OnceLock;
+use std::{
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
 pub fn random<const N: usize>() -> [u8; N] {
     let mut out = [0; N];
@@ -62,13 +65,54 @@ fn load_key(_: bool) -> Result<[u8; 32]> {
     Ok(random())
 }
 
-fn key(create: bool) -> Result<aead::LessSafeKey> {
-    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
-    if KEY.get().is_none() {
-        let _ = KEY.set(load_key(create)?);
+// The engine and preferences can request the same item while macOS is
+// asking for permission. The file lock in load_key only protects creation
+// across processes. Recheck this process's cache before starting another
+// Keychain operation, even if the user chose to allow access just once.
+#[derive(Default)]
+struct StorageKey {
+    value: OnceLock<[u8; 32]>,
+    loading: Mutex<Option<Instant>>,
+}
+impl StorageKey {
+    fn read(&self, load: impl FnOnce() -> Result<[u8; 32]>) -> Result<&[u8; 32]> {
+        if let Some(value) = self.value.get() {
+            return Ok(value);
+        }
+        let mut denied = self
+            .loading
+            .lock()
+            .map_err(|_| anyhow!("Keychain unavailable"))?;
+        if let Some(value) = self.value.get() {
+            return Ok(value);
+        }
+        // A single settings refresh also checks the other account slots and
+        // preferences. Respect a cancellation instead of prompting for each.
+        if denied.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+            return Err(anyhow!("Keychain access declined"));
+        }
+        match load() {
+            Ok(value) => Ok(self.value.get_or_init(|| value)),
+            Err(err) => {
+                if let Some(os) = err.downcast_ref::<security_framework::base::Error>()
+                    && matches!(os.code(), -128 | -25293 | -25308)
+                {
+                    *denied = Some(Instant::now());
+                }
+                Err(err)
+            }
+        }
     }
+}
+
+fn key(create: bool) -> Result<aead::LessSafeKey> {
+    static KEY: StorageKey = StorageKey {
+        value: OnceLock::new(),
+        loading: Mutex::new(None),
+    };
+    let value = KEY.read(|| load_key(create))?;
     Ok(aead::LessSafeKey::new(
-        aead::UnboundKey::new(&aead::AES_256_GCM, KEY.get().unwrap())
+        aead::UnboundKey::new(&aead::AES_256_GCM, value)
             .map_err(|_| anyhow!("Keychain key unavailable"))?,
     ))
 }
@@ -110,6 +154,58 @@ pub fn unseal_for(slot: &[u8], data: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_keychain_readers_share_one_prompt() {
+        use std::sync::{
+            Barrier,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let key = StorageKey::default();
+        let start = Barrier::new(6);
+        let calls = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| {
+                    start.wait();
+                    let loaded = key
+                        .read(|| {
+                            calls.fetch_add(1, Ordering::Relaxed);
+                            std::thread::sleep(Duration::from_millis(35));
+                            Ok([42; 32])
+                        })
+                        .unwrap();
+                    assert_eq!(loaded, &[42; 32]);
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn keychain_denial_does_not_reprompt_or_replace_a_key() {
+        for status in [-128, -25293, -25308] {
+            let key = StorageKey::default();
+            assert!(
+                key.read(|| Err(security_framework::base::Error::from_code(status).into()))
+                    .is_err()
+            );
+            assert!(key.read(|| panic!("unexpected second prompt")).is_err());
+            assert!(key.value.get().is_none());
+            *key.loading.lock().unwrap() = Some(Instant::now() - Duration::from_secs(6));
+            assert_eq!(key.read(|| Ok([24; 32])).unwrap(), &[24; 32]);
+        }
+    }
+
+    #[test]
+    fn a_missing_item_allows_first_time_creation() {
+        let key = StorageKey::default();
+        assert!(
+            key.read(|| Err(security_framework::base::Error::from_code(-25300).into()))
+                .is_err()
+        );
+        assert!(key.read(|| Ok([1; 32])).is_ok());
+    }
 
     #[test]
     fn known_hash_and_random_numbers_differ() {

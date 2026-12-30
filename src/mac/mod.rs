@@ -282,10 +282,14 @@ fn command(action: &str, value: &str) {
         "talk" => crate::input_hook::dispatch(GuardEv::Talk(value == "1")),
         "retry" => {
             let why = *crate::ball::TROUBLE.lock().unwrap();
-            if !app.running() && !app.accounts().ready() {
-                app.settings("account")
-            } else if !app.running() {
-                app.changed(true)
+            if !app.running() {
+                let a = app.clone();
+                app.runtime.spawn_blocking(move || {
+                    let ready = a.accounts().ready();
+                    if !a.running() {
+                        if ready { a.changed(true) } else { a.settings("account") }
+                    }
+                });
             } else if let Some(why) = why {
                 app.wish(Wish::Mend(why))
             } else {

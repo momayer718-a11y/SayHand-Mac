@@ -12,11 +12,12 @@ use base64::Engine;
 use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 const HTML: &str = include_str!("../../assets/settings.html");
 static OPEN: AtomicBool = AtomicBool::new(false);
+static WINDOW: AtomicU64 = AtomicU64::new(0);
 static WANTED: Mutex<&str> = Mutex::new("");
 static LOGIN: Mutex<Option<tokio::task::AbortHandle>> = Mutex::new(None);
 static EAR: Mutex<Option<Ear>> = Mutex::new(None);
@@ -38,6 +39,7 @@ pub fn open(app: Arc<App>, page: &'static str) {
             "const SAYS = {",
             concat!(include_str!("../../macos/Settings.js"), "\nconst SAYS = {"),
         )
+        .replace("{{mac-language}}", t("zh", "en"))
         .replace(
             "</style>",
             concat!("\n", include_str!("../../macos/Settings.css"), "\n</style>"),
@@ -65,6 +67,7 @@ pub fn close() {
 }
 pub fn closed(app: &Arc<App>) {
     OPEN.store(false, Ordering::Release);
+    WINDOW.fetch_add(1, Ordering::AcqRel);
     *EAR.lock().unwrap() = None;
     if let Some(l) = LOGIN.lock().unwrap().take() {
         l.abort();
@@ -136,7 +139,19 @@ pub fn on(app: &Arc<App>, message: &str) {
     let s = |k: &str| m[k].as_str().unwrap_or("");
     let who = Who::named(s("who"));
     match s("do") {
-        "ready" => state(),
+        "ready" => {
+            // The native bridge runs on AppKit's main thread. The engine may
+            // already be waiting for a Keychain decision at startup. Keep the
+            // window, permissions panel and menu responsive in the meantime.
+            let window = WINDOW.load(Ordering::Acquire);
+            let a = app.clone();
+            app.runtime.spawn_blocking(move || {
+                let value = state_of(&a, &microphones());
+                if WINDOW.load(Ordering::Acquire) == window {
+                    say(json!({"say":"state","state":value}));
+                }
+            });
+        }
         "set" => {
             match app.accounts().set(s("id"), s("value")) {
                 Ok(()) => {

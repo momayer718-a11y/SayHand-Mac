@@ -1,6 +1,18 @@
 // Add Mac-only entry points to the original first-run flow, without changing
 // the DOM implementation used by the Windows build.
 (() => {
+  // The first state can wait on the system's Keychain sheet. Never present
+  // a password input here. The normal page replaces this notice on arrival.
+  setTimeout(() => {
+    if (state) return;
+    const zh = "{{mac-language}}" === "zh";
+    document.getElementById("page").replaceChildren(
+      el("section", { class: "mac-loading", role: "status" },
+        el("h1", {}, zh ? "正在读取本机设置" : "Loading your settings"),
+        el("p", {}, zh
+          ? "如果 macOS 提示 SayHand 访问钥匙串，请在系统弹窗中确认。你也可以先关闭此窗口。"
+          : "If macOS asks about Keychain access for SayHand, respond in the system dialog. You can close this window while you wait.")));
+  }, 550);
   const label = (zh, en) => state.lang === "zh" ? zh : en;
   const entry = (id, zh, en) => el("button", {
     class: "mac-entry", id: "mac-" + id, onclick: () => tell(id),
