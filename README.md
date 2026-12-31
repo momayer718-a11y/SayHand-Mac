@@ -1,265 +1,269 @@
 # SayHand for Mac
 
-用语音操作 Mac，或让 SayHand 在屏幕上画箭头、圈出下一步要点的位置。可按住右侧 Option 说话，也能开启[直接说话](README-macOS.md#直接说话)连续下指令。随时可以用鼠标和键盘接管。**连续按两次 Esc 可紧急停止。**
+**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
 
-[安装和使用](README-macOS.md) · [构建步骤](README-macOS.md#构建) · [31 类动作](docs/macOS-actions.md) · [验证范围](docs/macOS-verification.md) · [English](README.en.md) · [MIT](LICENSE)
+Use voice to operate your Mac or ask SayHand to point out a control on screen. Hold **Right Option** to speak. Press **Esc twice** for an emergency stop.
 
-这是 [Lenfaa/SayHand](https://github.com/Lenfaa/SayHand) 的独立 macOS 移植。保留 Rust 执行引擎，用 Swift 和 AppKit 实现菜单栏、悬浮球和设置窗口，使用 ScreenCaptureKit 读取画面，用 macOS 钥匙串保护本地凭据。
+[Mac build and setup guide in Chinese](README-macOS.md) · [Validation notes](docs/macOS-verification.md) · [MIT](LICENSE)
 
-| 版本 | 说明 |
-| --- | --- |
-| [`macos`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos) | 第 18 版，面向 Apple Silicon 和 macOS 14 及以上。完整版按住右 Option 时可在本机出字幕，松开后快速提交常用指令，执行时可继续按住说下一条 |
-| [`macos-v0.2.0-build.14`](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos-v0.2.0-build.14) | 第 14 版完整源码，基于上游 [`7a3c779`](https://github.com/Lenfaa/SayHand/commit/7a3c779adc402fa5731fdbd4f8d1de0f37a43a3b) |
-| [`main`](https://github.com/momayer718-a11y/SayHand-Mac/tree/main) | 保留创建 Fork 时的上游分支，方便比较原版和移植版 |
+This is an independent Apple Silicon port of [Lenfaa/SayHand](https://github.com/Lenfaa/SayHand). The default branch is `macos`. [Build 14](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos-v0.2.0-build.14) uses upstream commit [`7a3c779`](https://github.com/Lenfaa/SayHand/commit/7a3c779adc402fa5731fdbd4f8d1de0f37a43a3b). The `main` branch preserves upstream history.
 
-## 在 Mac 上开始使用
+The deployment target is macOS 14. Build 14 was exercised on macOS 27.3. Local builds use an ad hoc signature and have not been notarized by Apple.
 
-1. 按[构建与安装说明](README-macOS.md#构建)生成本地应用。当前提供源码，本地构建使用临时签名，尚未通过 Apple 公证。
-2. 打开 SayHand，从菜单栏的波形图标进入「离线演示」。练习只操作示例窗口，无需账号、录音或桌面控制权限。
-3. 联网前，在「设置与账号」里配置自己的模型服务。在「控制与费用」里设置预算，开启逐步确认，先关闭接管后自动继续。
-4. 在应用内打开「系统权限」，按需授权屏幕录制、辅助功能、输入监控和麦克风。点「重新检查」。系统如果提示重新启动，请退出后再打开同一份应用。
-5. 关掉 SayHand 的设置和权限窗口，准备一份空白文档。按住右侧 Option 说「写下周三上午十点开会」，松开提交。操作过程中可以继续[按住说下一条](README-macOS.md#按住说话)。需要确认时，核对窗口和内容后再确认。
+After an update, macOS may ask for Keychain access and desktop permissions again. Build 16 loads the initial account settings in the background so the permissions window remains available. Only respond to a Keychain request in the macOS system dialog after verifying the application and item.
 
-「控制与费用」里的「按键发言加速」默认开启。两套本机模型对整句话识别一致且满足条件时，常用指令无需等远端转写。识别冲突、改口和需要确认的操作继续等原转写服务。需要找屏幕目标的指令还会等待视觉模型返回。[查看实测范围和耗时](docs/macOS-verification.md#本机字幕与松键耗时)。
+Open the waveform icon in the menu bar and choose **Offline practice** to explore the app without a model account. Before enabling desktop control, check permissions inside the app, turn on per-action confirmation and set a budget. Try a blank document first.
 
 > [!WARNING]
-> 联网模式会把相应的指令、语音和画面发给所选服务商，可能产生费用。关闭持续传屏后，视觉操作仍可能上传截图。按键发言时，当前这句在松键并收到最终转写后才会提交。上一条操作可能仍在进行。请先移开敏感窗口，留意重复输入，遇到异常双按 Esc。
+> Online sessions can send speech, commands and screenshots to your model provider and incur charges. Visual requests can include screenshots even when continuous video is off. A previous action may still be running while you dictate another command. Check the target and watch for repeated input.
 
-## Windows 原版说明
+## Hold to talk on Mac
 
-以下内容保留上游的 Windows 安装和使用方法。Mac 用户请使用上方的 [Mac 指南](README-macOS.md)。
+Close SayHand's settings, permissions and controls windows before using the hotkey. Hold **Right Option** and watch the first line for captions. Release to finish recording. The current command waits for both key release and the final transcript. Very short phrases can appear after release. Some transcription services provide text only after a pause.
 
-用语音操作 Windows 电脑。你说要做什么，模型看屏幕截图，替你操作鼠标和键盘，或者在屏幕上画出来教你做。
+Build 18 can show local captions while you speak. With Chinese or automatic language detection enabled, common commands can be submitted on release when two bundled recognizers agree on the full sentence. Conflicts, corrections and pending approvals wait for the configured service. Tasks that need a visual target still depend on the vision model. Audio may still reach the selected provider and incur charges. Turn off **Faster push to talk** in the controls window to use provider transcription alone.
+
+For a full build, run `python3 -B scripts/local_speech.py --download` with Python 3.11 or newer, then set `SAYHAND_LOCAL_SPEECH=1` when packaging and verifying the app. See the [build instructions](README-macOS.md#构建) and [timing checks](docs/macOS-verification.md#本机字幕与松键耗时).
+
+Hold the key again to dictate the next command while the second line shows the current action. Ordinary requests run in order. A queued count shows how many are transcribed and waiting. “Submitted” means the engine has received the command. Right-click the bubble to hide captions. Double Escape stops work and clears the queue. Taking over the keyboard or mouse, closing the session or encountering a confirmation prompt discards outstanding speech. Press again to answer a new prompt.
+
+OpenAI streaming users can try `streaming_delay = "minimal"` in the `[transcribe.openai]` section of `settings.toml` for earlier captions. Return to the default `"low"` if accuracy drops.
+
+## Hands-free mode on Mac
+
+Select the continuous voice option in Settings & accounts and start or pause a session with **Control + Option + Command + S**. GPT Live can keep streaming audio and incurring charges until paused. Press Escape twice to stop the current task.
+
+Build 15 separates microphone activity, temporary captions and request receipts from the active operation and display number. “Heard” means transcription arrived. “Received” means the speech service identified an actionable request. “Submitted” indicates a request was started, and adjacent updates can be combined. Check the actual window for the result. Right-click the bubble to hide captions. This changes local display only. Sharper images for new targets and retries, and requests already in progress, may affect cost.
+
+## Original Windows guide
+
+Operate a Windows PC by voice. You say what you want; a model looks at screenshots and uses the mouse and keyboard for you, or draws on the screen to show you how.
 
 <p align="center">
-  <img src="docs/images/ball-listening.png" width="170" alt="小球：聆听中">
-  <img src="docs/images/ball-working.png" width="170" alt="小球：执行中">
-  <img src="docs/images/ball-confirm.png" width="283" alt="小球：清空回收站？取消，确认">
+  <img src="docs/images/ball-listening.png" width="170" alt="The ball: listening">
+  <img src="docs/images/ball-working.png" width="170" alt="The ball: working">
+  <img src="docs/images/ball-confirm.png" width="283" alt="The ball: Empty the recycle bin? Cancel, confirm">
 </p>
 
-- **话没说完就动手。** 听到够用的部分，就先打开程序、先开始搜索，后面的话对不上再改。
-- **不抢鼠标。** 它有自己的指针，只在点击的一瞬间借用系统指针，用完归位。你一碰鼠标键盘它就停，你停手几秒后它接着做。
-- **不挑软件。** 只看截图、只发键鼠操作，不装浏览器插件，也不读取控件信息。
-- **平时没有窗口。** 只有屏幕顶部一个小球，做事时旁边显示任务名称和停止按钮。
+- **It starts before you have finished.** As soon as it has heard enough, it opens the program or begins the search, and corrects itself if the rest of the sentence does not fit.
+- **It does not take your mouse.** It has a pointer of its own and borrows the system pointer only for the moment of a click. Click or press a key and it stops; keep still for a few seconds and it goes on.
+- **It works with any program.** It only sees screenshots and only sends mouse and keyboard input. No browser extension, no accessibility API.
+- **No window in your way.** There is only a small ball at the top of the screen. While it works, the name of the task and a stop button appear beside it.
 
-用 Rust 编写。支持 OpenAI（API key 或 ChatGPT 订阅）和 DeepSeek，也可以接入其他兼容 Responses API 的服务。
+Written in Rust. Works with OpenAI (an API key or a ChatGPT plan) and DeepSeek; other services with a compatible Responses API can be added.
 
 > [!WARNING]
-> 语言模型会实际操作你的电脑，可能看错、点错。屏幕截图和你说的话会发给你选择的模型服务商。请先阅读[安全](#安全)和[隐私](#隐私)。
+> A language model operates your PC for real. It can misread the screen and click the wrong thing. Screenshots and what you say are sent to the model provider you choose. Read [Safety](#safety) and [Privacy](#privacy) first.
 
-## 简单教程
+## Getting started
 
-1. **下载。** 打开 [Releases](https://github.com/Lenfaa/SayHand/releases/latest)，在 Assets 里点名字以 `windows-x64.zip` 结尾的文件。下载后右键选“全部解压缩”，放进单独的文件夹，不要在压缩包里直接运行。
-2. **打开。** 双击 `sayhand.exe`。如果出现“Windows 已保护你的电脑”，是因为程序没有代码签名。确认是从上面的链接下载的，再点“更多信息”“仍要运行”。
-3. **跟着窗口走。** 选语言，连接账号，选麦克风和说话方式。每一步都可以跳过，以后在设置里改。
-4. **说第一句话。** 按住 `F8`，说“打开记事本”，然后松开。
-5. **想停就停。** 连按两次 `Esc`，或点小球旁边的方块。
+1. **Download.** Open [Releases](https://github.com/Lenfaa/SayHand/releases/latest) and, under Assets, click the file whose name ends in `windows-x64.zip`. Right-click it, choose "Extract All" and unpack it into a folder of its own. Do not run it from inside the zip.
+2. **Open it.** Double-click `sayhand.exe`. If "Windows protected your PC" appears, that is because the program is not code-signed. Make sure it came from the link above, then click "More info" and "Run anyway".
+3. **Follow the window.** Choose the language, connect an account, choose the microphone and how to talk. Each step can be skipped and changed later in the settings.
+4. **Say something.** Hold `F8`, say "open Notepad" and let go.
+5. **Stop whenever you like.** Press `Esc` twice, or click the square beside the ball.
 
-| 连接账号 | 填 API key | 选说话方式 | 完成 |
+| Connect an account | Enter the API key | How to talk | Ready |
 |:---:|:---:|:---:|:---:|
-| <img src="docs/images/account-zh.png" width="200" alt="连接账号：DeepSeek、ChatGPT 订阅、OpenAI API"> | <img src="docs/images/key-zh.png" width="200" alt="API Key 输入框，旁边是粘贴，下面是获取 API Key 和连接"> | <img src="docs/images/talk-zh.png" width="200" alt="说话方式：按住说话或直接说话，快捷键 F8"> | <img src="docs/images/ready-zh.png" width="200" alt="按住 F8 说话"> |
+| <img src="docs/images/account-en.png" width="200" alt="Connect an account: DeepSeek, ChatGPT plan, OpenAI API"> | <img src="docs/images/key-en.png" width="200" alt="The field for the API key with Paste, Get an API key and Connect"> | <img src="docs/images/talk-en.png" width="200" alt="How to talk: Hold to talk or Just talk, shortcut F8"> | <img src="docs/images/ready-en.png" width="200" alt="Hold F8 and talk"> |
 
-账号任选一种：
+You need one of these accounts:
 
-| | 怎么连接 | 说话需要什么 |
+| | How to connect | Needed for speech |
 |---|---|---|
-| DeepSeek | 点“获取 API Key”，在打开的网页里登录并创建一个 key，复制后回来点“粘贴”，再点“连接” | 不需要别的 |
-| ChatGPT 订阅（Plus、Pro） | 点“使用 ChatGPT 继续”，在浏览器里登录 | 订阅不包含语音，另外连接一个 OpenAI 或 DeepSeek 的 API key；否则只能打字 |
-| OpenAI API | 和 DeepSeek 一样 | 不需要别的 |
+| DeepSeek | Click "Get an API key", sign in on the page that opens and create a key. Copy it, come back, click "Paste", then "Connect" | nothing else |
+| ChatGPT plan (Plus, Pro) | Click "Continue with ChatGPT" and sign in in your browser | Speech is not part of the plan. Connect an OpenAI or DeepSeek API key as well, otherwise you can only type |
+| OpenAI API | as with DeepSeek | nothing else |
 
-API key 按用量收费，和 ChatGPT 订阅分开计算，账户里要有余额。DeepSeek 便宜得多，适合短而明确的事，例如打开程序、查资料、改设置。复杂或精细的工作建议用 GPT。
+API keys are charged by use, separately from a ChatGPT plan, and the account needs credit. DeepSeek is much cheaper and suits short, clear jobs such as opening programs, looking things up or changing a setting. For complex or precise work, use GPT.
 
-**系统要求：** Windows 10 2004 或更高版本、Windows 11，x64。设置窗口需要 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)，Windows 11 自带。只在 Windows 11 上开发和测试过。
+**Requirements:** Windows 10 version 2004 or later, or Windows 11, x64. The settings window needs [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), which is part of Windows 11. Developed and tested on Windows 11 only.
 
-## 日常使用
+## Everyday use
 
-平时只有屏幕顶部的小球：
+Most of the time there is only the ball at the top of the screen. (These pictures show the Chinese interface; yours uses the language you chose.)
 
-| 小球 | 意思 |
+| The ball | What it means |
 |:---:|---|
-| <img src="docs/images/ball-idle.png" width="50" alt="只有小球"> | 空闲。左键点它可以打字，右键可以打开设置 |
-| <img src="docs/images/ball-listening.png" width="170" alt="聆听中"> | 正在听你说 |
-| <img src="docs/images/ball-working.png" width="170" alt="执行中"> | 正在操作电脑，任务有名称时显示名称。点方块停止 |
-| <img src="docs/images/ball-confirm.png" width="283" alt="清空回收站？取消，确认"> | 需要你决定。点按钮，或说“确认”“不要” |
-| <img src="docs/images/ball-done.png" width="170" alt="已完成"> | 做完了 |
+| <img src="docs/images/ball-idle.png" width="50" alt="Only the ball"> | Idle. Click it to type, right-click it to open the settings |
+| <img src="docs/images/ball-listening.png" width="170" alt="Listening"> | "Listening" |
+| <img src="docs/images/ball-working.png" width="170" alt="Working"> | "Working", or the name of the task if it has one. Click the square to stop |
+| <img src="docs/images/ball-confirm.png" width="283" alt="Empty the recycle bin? Cancel, confirm"> | It needs your decision, here about emptying the recycle bin. Click a button, or say "confirm" or "no" |
+| <img src="docs/images/ball-done.png" width="170" alt="Done"> | "Done" |
 
-| 想做什么 | 怎么做 |
+| To | Do this |
 |---|---|
-| 说话 | 按住 `F8`。可以换成右 `Ctrl`、鼠标侧键、`Ctrl+Alt` 等，也可以改为一直开着麦克风直接说 |
-| 打字 | 点屏幕顶部的小球 |
-| 停下 | 连按两次 `Esc`，点停止按钮，或说“停”（按键说话时要按着键说） |
-| 暂停、继续 | `Ctrl+Alt+Shift+F9` |
-| 自己接手 | 直接动鼠标点击或按键。停手约 3 秒后，它看一眼新画面再决定要不要接着做 |
-| 确认发送、删除、付款 | 说“确认”或“不要”，或点小球旁的按钮 |
-| 让它记住习惯 | 直接说，例如“以后少说话”；或在设置的“偏好”里写 |
-| 打开设置 | 在小球或任务栏图标上点右键 |
+| Talk | Hold `F8`. You can choose another key, such as the right `Ctrl`, a side button of the mouse or `Ctrl+Alt`, or keep the microphone open and just talk |
+| Type | Click the ball at the top of the screen |
+| Stop | Press `Esc` twice, click the stop button, or say "stop" (while holding the key, if you talk that way) |
+| Pause, resume | `Ctrl+Alt+Shift+F9` |
+| Take over | Just click or type. About 3 seconds after you stop, it looks at the screen again and decides whether to go on |
+| Confirm sending, deleting, paying | Say "confirm" or "no", or use the buttons beside the ball |
+| Make it remember something | Say it, for example "talk less from now on", or write it under Preferences in the settings |
+| Open the settings | Right-click the ball or the taskbar icon |
 
 <p align="center">
-  <img src="docs/images/settings-zh.png" width="300" alt="设置窗口：模型、速度、说话方式、快捷键、麦克风、鼠标速度、偏好、账号、语言">
+  <img src="docs/images/settings-en.png" width="300" alt="The settings window: model, speed, how to talk, shortcut, microphone, pointer speed, preferences, account, language">
 </p>
 
-设置窗口只有常用的几项。其余的在 `settings.toml` 里，[设置说明](defaults/设置说明.md)逐项解释。不想自己改，就在设置窗口点“让 AI 帮你改”，把复制的内容发给能读写本机文件的 AI，再说你想要的效果。
+The settings window has only what is needed most. Everything else is in `settings.toml`, and the [settings guide](defaults/SETTINGS.md) explains each entry. If you would rather not edit it yourself, press "Let your AI change it" in the settings window, give the copied text to an AI that can edit files on your PC, and say what you want.
 
-## 几个关键做法
+## How it works, in short
 
-程序只截图、只发送键鼠输入。什么时候询问、执行和停止，都由 [agent.rs](src/agent.rs) 里的一个事件循环决定。想了解细节，直接看代码；源文件开头大多有一段说明。
+The program only takes screenshots and only sends mouse and keyboard input. One event loop in [agent.rs](src/agent.rs) decides when to ask, act and stop. For the details, read the code; most source files begin with a short explanation.
 
-- **一次回答写多步，边收边执行。** 一步收完整就执行，不等后面的步骤写完。[action.rs](src/action.rs)、[vision.rs](src/vision.rs)
-- **点击前再核对一次画面。** 前台窗口或目标周围一小块和截图时不同，就不点，带着新截图重新问。[executor.rs](src/executor.rs)
-- **短暂借用系统指针。** 等你的鼠标停下才点击，点完移回原处，你在这期间的移动会补上。[pointer_lease.rs](src/pointer_lease.rs)
-- **话没说完就问模型。** 提示词要求它先做能撤回的步骤；听到“不对”“算了”，立刻作废还没做的。[write_along.rs](src/write_along.rs)、[phrases.rs](src/phrases.rs)
-- **做事期间，每句话都交给执行任务的模型。** 空闲时才先判断是不是对助手说的。[listener.rs](src/listener.rs)、[open_mic.rs](src/open_mic.rs)
-- **能查看刚才一闪而过的内容。** 屏幕上变过的小块在内存里最长保留 20 秒，模型需要时才取。[replay.rs](src/replay.rs)
-- **标注跟着内容移动。** 页面滚动时，画的线和框一起走。[track.rs](src/track.rs)
-- **DeepSeek 点很窄的目标之前，放大再看一次。** [crops.rs](src/crops.rs)
+- **Several steps per answer, carried out while it arrives.** A step runs as soon as it is complete, without waiting for the ones after it. [action.rs](src/action.rs), [vision.rs](src/vision.rs)
+- **One more look before each click.** If the window in front or the small area around the target is no longer as in the screenshot, it does not click but asks again with a new screenshot. [executor.rs](src/executor.rs)
+- **The system pointer is borrowed briefly.** It waits until your mouse is still, clicks, and puts the pointer back, including any movement you made meanwhile. [pointer_lease.rs](src/pointer_lease.rs)
+- **The model is asked while you are still speaking.** The prompt tells it to begin with steps that can be undone. When you change your mind, steps not yet carried out are dropped at once. [write_along.rs](src/write_along.rs), [phrases.rs](src/phrases.rs)
+- **During a task, everything you say goes to the model doing it.** Only when idle is it first decided whether you are talking to the assistant. [listener.rs](src/listener.rs), [open_mic.rs](src/open_mic.rs)
+- **It can look back at what was there only for a moment.** The squares of the screen that changed are kept in memory for up to 20 seconds and are used only when the model asks. [replay.rs](src/replay.rs)
+- **Drawings follow the content.** When the page scrolls, the lines and boxes move with it. [track.rs](src/track.rs)
+- **DeepSeek looks twice at narrow targets.** The area is enlarged and checked again before the click. [crops.rs](src/crops.rs)
 
-## 速度和费用
+## Speed and cost
 
-2026 年 12 月，一台 Windows 11 电脑，2560x1440 显示器，家用网络。样本较小，在开发版本上测得；v0.2.0 只在真实电脑上短暂试用过，没有系统重测。
+December 2026, one Windows 11 PC, 2560x1440 display, home connection. Small samples, measured on development versions; v0.2.0 itself has had a short trial on a real PC, but no systematic new measurement.
 
 | | |
 |---|---|
-| 从发出截图到第一个动作，GPT（`gpt-6.1-terra`，快速） | 0.75–0.85 秒 |
-| 连续做事时，相邻两步的间隔，GPT | 约 1.6 秒 |
-| 连续做事时的费用，GPT | 约每分钟 0.2 美元 |
-| 一直开着麦克风（GPT Live） | 另加每分钟 0.05 美元 |
-| DeepSeek 对比 GPT，六道模拟的日常任务 | 用时 228 秒对 171 秒，费用约 1/12（测量时 DeepSeek 开着轻度推理，现在默认关闭，没有重测） |
+| Screenshot sent to first action, GPT (`gpt-6.1-terra`, Fast) | 0.75–0.85 s |
+| From one step to the next during steady work, GPT | about 1.6 s |
+| Cost of steady work, GPT | about 0.2 USD per minute |
+| Microphone always open (GPT Live) | another 0.05 USD per minute |
+| DeepSeek compared with GPT, six simulated everyday tasks | 228 s against 171 s, at about 1/12 of the cost (measured with light reasoning, which is now off by default; not repeated) |
 
-设置里的“普通”按公开价格约为“快速”的一半，可能更慢，没有测过慢多少。费用都是估算，不是账单。可以在 `settings.toml` 的 `[budget]` 里设上限，默认不设。
+At published prices, "Normal" in the settings costs about half as much as "Fast". It may be slower; how much has not been measured. All costs are estimates, not bills. You can set a limit under `[budget]` in `settings.toml`; by default there is none.
 
-## 安全
+## Safety
 
-- 发送、删除、付款之前，提示词要求模型先问你。这靠模型遵守，不是技术上的强制限制。
-- 提示词说明了屏幕上的文字是内容而不是指令，但仍可能被网页里的文字误导。不要让它在不可信的页面上无人看管地运行。
-- 网页上的文字写不进你的偏好：负责修改偏好的请求只收到你说的话，看不到屏幕。
-- 停止按钮和连按两次 `Esc` 由程序直接处理，不经过模型，并松开所有按住的键。
-- 普通权限下，它无法操作以管理员身份运行的窗口。UAC 和锁屏界面始终无法操作。
+- The prompt tells the model to ask you before sending, deleting or paying. This relies on the model; it is not a technical barrier.
+- The prompt also says that text on the screen is content, not instructions, but a web page may still mislead it. Do not leave it unattended on pages you do not trust.
+- A web page cannot write into your preferences: the request that changes them gets only what you said and never sees the screen.
+- The stop button and pressing `Esc` twice are handled by the program itself, not by the model, and release every key held down.
+- Without administrator rights it cannot operate windows that run as administrator. It can never operate UAC prompts or the lock screen.
 
-<a name="privacy"></a>
+## Privacy
 
-## 隐私
+This project has no server and collects no data. Data goes from your PC directly to the provider you choose, under your account and that provider's terms:
 
-[Read this section in English](README.en.md#privacy)
+- **Every step:** a screenshot of one display, the text of the conversation and your preferences. Requests to OpenAI are sent with `store: false`; the provider's own retention rules still apply.
+- **Holding a key to talk:** only the sound while you hold it.
+- **Just talking, GPT:** the sound of the microphone for as long as the session is open; with `watch = true`, the screen as well.
+- **Just talking, DeepSeek:** any sound your PC takes for a voice, whoever is speaking, is sent for transcription. The last seven lines are used as text to decide whether the assistant was meant. The first sentence after a quiet minute is sent together with a screenshot, before it is known whether it was meant for the assistant; `ahead = false` prevents this.
 
-本项目没有服务器，也不收集数据。数据从你的电脑直接发给你选择的服务商，适用你的账号和该服务商的条款：
+What stays on your PC:
 
-- **每一步：** 一块显示器的截图、对话文字，以及你的偏好。发给 OpenAI 的请求带 `store: false`，服务商自己的数据保留规则仍然适用。
-- **按住按键说话：** 只发送按住期间的声音。
-- **直接说话，GPT：** 会话期间持续发送麦克风的声音；设置 `watch = true` 时还有屏幕画面。
-- **直接说话，DeepSeek：** 本机认为是人声的声音，不论谁说的，都会发去转写；最近七句的文字用来判断是不是对助手说的。安静一分钟后的第一句话会连同一张截图发出，那时还不知道是不是对助手说的；设置 `ahead = false` 可以避免。
+- **Preferences and history** are in `%USERPROFILE%\.sayhand`. The history holds what you said, the names of tasks, answers and the programs that were opened, but no screenshots and no typed text. It is deleted after 7 days, and the model reads it only when you ask about earlier work. What looks like a password, key or card number is left out; this works by patterns and cannot catch everything.
+- **Logs** record only the length of speech and typed text by default, not the content. Screenshots are not written to disk.
+- **Keys and sign-ins** are encrypted for your Windows account with DPAPI and are never written to `settings.toml` or the logs.
 
-留在本机的：
+## Known limits
 
-- **偏好和使用记录**在 `%USERPROFILE%\.sayhand`。记录里有你说的话、任务名称、回答和打开过的程序，没有截图和输入的文字，7 天后删除；你问起以前的事时，模型才会读取。像密码、key、卡号的内容不写入，靠格式识别，不能保证全部认出。
-- **日志**默认只记录语音和输入文字的长度，不记录内容。截图不写入磁盘。
-- **key 和登录凭据**用 Windows 的 DPAPI 按当前账号加密，不写入 `settings.toml` 和日志。
+- It hears only the microphone, not the sound your PC plays.
+- DeepSeek still sometimes clicks beside small targets and is clearly weaker than GPT at long tasks.
+- The look before a click covers only the area around the target. It cannot rule out wrong clicks.
+- When you just talk without holding a key, what other people say is sometimes taken for a command.
+- Looking back suits small messages on a still screen. If the background keeps moving, such as a live wallpaper, a window that has just closed may be found only in part or not at all, and the model may be told wrongly that nothing appeared. In very large windows, small text may be unreadable.
+- It sees one display at a time; it can switch.
+- On a 4K display at 100% scaling, small text is hard to read for GPT.
+- Protected content (DRM video, some password managers) is black in the screenshots.
+- Stopping and confirming by voice works in Chinese and English; in other languages, use the buttons or shortcuts. A change of mind ("no, wait") is recognised at once only in Chinese; in other languages it takes effect with the model's next answer.
+- The interface is in Chinese and English, but the help of the command line and most of the prompts are in Chinese. You can speak any language.
+- Remote desktop sessions, virtual machines and some laptops with two graphics cards may not allow screen capture.
+- No x86 or ARM64 build.
 
-## 已知限制
-
-- 听不到电脑里播放的声音，只接收麦克风。
-- DeepSeek 点小目标时仍会点到旁边，长任务明显不如 GPT。
-- 点击前的核对只看目标附近，不能保证不误点。
-- 不按键直接说话时，旁人的话偶尔会被当成命令。
-- 查看刚才的内容适合静止画面上的小提示。背景一直在动时（例如动态壁纸），刚关掉的窗口可能只找回一部分或找不到，还可能误报没有东西出现过；窗口很大时，小字可能看不清。
-- 同一时间只看一块显示器，可以切换。
-- 4K 显示器使用 100% 缩放时，GPT 较难看清小字。
-- 受保护的内容（DRM 视频、部分密码管理器）在截图中是黑的。
-- 用语音停止和确认支持中文和英文，其他语言请用按钮或快捷键。“不对”“算了”这类改口只有中文能立即识别，其他语言要等模型的下一次回答。
-- 界面有中文和英文，命令行的帮助和大部分提示词只有中文。说话可以用任何语言。
-- 远程桌面、虚拟机和部分双显卡笔记本可能无法截屏。
-- 没有 x86 和 ARM64 版本。
-
-## 更多
+## More
 
 <details>
-<summary><b>命令行</b></summary>
+<summary><b>Command line</b></summary>
 
-`sayhand.com` 和 `sayhand.exe` 放在一起时，可以在终端里使用：
+With `sayhand.com` beside `sayhand.exe`, it can be used in a terminal:
 
 ```powershell
-.\sayhand check           # 检查 key、麦克风、显示器，不联网
-.\sayhand run             # 演练，只输出将要执行的动作，不操作电脑
-.\sayhand run --execute   # 实际操作
-.\sayhand mic             # 测量每个麦克风的音量
-.\sayhand prompt          # 输出实际发送的提示词
-.\sayhand guide           # 再看一遍第一次使用时的引导
-.\sayhand restore         # 恢复默认的设置和提示词，改过的文件移到 backup-<时间>\
+.\sayhand check           # checks keys, microphone and displays, offline
+.\sayhand run             # dry run: only prints what it would do
+.\sayhand run --execute   # operates the PC
+.\sayhand mic             # measures the level of every microphone
+.\sayhand prompt          # prints the prompts that are sent
+.\sayhand guide           # shows the first steps once more
+.\sayhand restore         # default settings and prompts; edited files go to backup-<time>\
 ```
 
-`sayhand --help` 列出全部命令。双击打开时会实际操作电脑。
+`sayhand --help` lists all commands. Started with a double click, it operates the PC.
 
 </details>
 
 <details>
-<summary><b>key 从哪里读取</b></summary>
+<summary><b>Where keys are read from</b></summary>
 
-按以下顺序查找：
+In this order:
 
-1. 设置窗口里填的 key，保存在 `%USERPROFILE%\.sayhand\<变量名>.dat`。在那里断开后，下面几处的同名 key 也不再使用
-2. 环境变量 `OPENAI_API_KEY` 或 `DEEPSEEK_API_KEY`，名称可用 `key_env` 修改
-3. 注册表中的用户环境变量，刚设置的变量不用重开终端
-4. `settings.toml` 旁边的 `.env` 文件，格式见 [.env.example](.env.example)
+1. The key entered in the settings window, stored in `%USERPROFILE%\.sayhand\<variable>.dat`. Once disconnected there, keys of the same name in the places below are not used either
+2. The environment variable `OPENAI_API_KEY` or `DEEPSEEK_API_KEY`; `key_env` changes the name
+3. The user environment in the registry, so a variable set a moment ago works without a new terminal
+4. A `.env` file beside `settings.toml`, see [.env.example](.env.example)
 
-`settings.toml` 不接受 key。
-
-</details>
-
-<details>
-<summary><b>使用 ChatGPT 订阅</b></summary>
-
-使用 OpenAI 的 [Sign in with ChatGPT](https://developers.openai.com/siwc)，官方允许开源项目和在本机运行的个人项目使用。该功能是预览版，支持 Plus 和 Pro。
-
-要换账号或工作区，在「设置 → 账号」的 GPT 页面选择「更换账号或工作区」。如果退出后浏览器提示「此账户无法访问此应用」，回到 SayHand 的登录页也能选择这一项，再在新打开的页面中登录。
-
-请求计入你自己的订阅，可查看[用量](https://chatgpt.com/settings/usage)。同样的截图请求，中位数比 API key 慢 0.36 秒（12 对）。额度用完时会话结束，程序不会自行改用付费的 API key。须遵守 OpenAI 的[条款](https://openai.com/policies/sign-in-with-chatgpt-terms/)，例如只能用自己的账号，不能共用或转售。
+`settings.toml` does not accept keys.
 
 </details>
 
 <details>
-<summary><b>自己编译</b></summary>
+<summary><b>Using a ChatGPT plan</b></summary>
 
-- Rust stable，MSVC 工具链，edition 2024（使用 1.100.1 编译）
-- Visual Studio 2022 生成工具，勾选“使用 C++ 的桌面开发”
-- CMake，需在 `PATH` 中，用于编译 libopus
-- 可选：NASM，需在 `PATH` 中，可加快 H.264 编码
+This uses OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc), which is offered for open-source projects and for personal projects that run locally. It is a preview, for Plus and Pro.
+
+To switch accounts or workspaces, choose **Switch account or workspace** on the GPT page under Settings → Account. If the browser denies access after you sign out, return to the SayHand sign-in page and choose the same option. Sign in on the newly opened page.
+
+Requests count against your own plan; see your [usage](https://chatgpt.com/settings/usage). The same screenshot request took 0.36 s longer in the median than with an API key (12 pairs). When the limit of the plan is reached the session ends; the program never switches to a paid API key by itself. OpenAI's [terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) apply, for example: only your own account, no sharing or reselling.
+
+</details>
+
+<details>
+<summary><b>Building it yourself</b></summary>
+
+- Rust stable, MSVC toolchain, edition 2024 (built with 1.100.1)
+- Visual Studio 2022 Build Tools with "Desktop development with C++"
+- CMake in `PATH`, for libopus
+- Optional: NASM in `PATH`, for faster H.264 encoding
 
 ```powershell
 cargo build --release
 ```
 
-产物是 `target\release\sayhand.exe` 和 `terminal.exe`。把 `sayhand.exe` 复制到单独的文件夹，设置、提示词和日志都放在它旁边。要在终端里使用，把 `terminal.exe` 改名为 `sayhand.com` 放在一起。
+This gives `target\release\sayhand.exe` and `terminal.exe`. Copy `sayhand.exe` to a folder of its own; settings, prompts and logs are kept beside it. To use it in a terminal, rename `terminal.exe` to `sayhand.com` and put it there too.
 
-运行测试（全部离线，用本地程序模拟 API、用静态图片模拟桌面；少数会计时，不要加 `--release`）：
+Running the tests (all offline, with local stand-ins for the APIs and still pictures for the desktop; a few measure time, so do not add `--release`):
 
 ```powershell
 $env:RUST_TEST_THREADS = 4; cargo test
 ```
 
-发布二进制文件时，用 `python tools/third_party.py THIRD-PARTY-LICENSES.txt` 生成依赖的许可证文本并一并附上。Rust 会把依赖的源码路径写进 exe，其中包含 Windows 用户名，请把 `CARGO_HOME` 设到用户目录之外。
+When you publish a binary, create the licence texts of the dependencies with `python tools/third_party.py THIRD-PARTY-LICENSES.txt` and include them. Rust writes the source paths of the dependencies into the exe, and with them your Windows user name, so set `CARGO_HOME` to a folder outside your user profile.
 
 </details>
 
 <details>
-<summary><b>交给 agent 安装</b></summary>
+<summary><b>Let an agent install it</b></summary>
 
-把下面这段粘贴给能在本机执行命令的 agent：
+Paste this into an agent that can run commands on your PC:
 
 ```text
-在我的 Windows 电脑上安装并配置 SayHand（https://github.com/Lenfaa/SayHand）。
-1. 阅读 README.md 和 defaults/设置说明.md。
-2. 下载最新的 release，解压到单独的文件夹，在那里运行 .\sayhand check。
-   没有 release 就检查 Rust（MSVC）、VS 2022 生成工具（C++）和 CMake，告诉我缺什么，再用 cargo build --release 编译。
-3. 不要让我把 key 发到对话里。让我双击 sayhand.exe，在“账号”里自己填。
-4. 麦克风不对时，运行 .\sayhand mic，然后设置 [audio] microphone。
-5. 要先看看它会怎么做，用 .\sayhand run 演练。只有我明确要求时才加 --execute。
+Install and set up SayHand (https://github.com/Lenfaa/SayHand) on my Windows PC.
+1. Read README.en.md and defaults/SETTINGS.md.
+2. Download the latest release, unpack it into a folder of its own and run .\sayhand check there.
+   If there is no release, check for Rust (MSVC), VS 2022 Build Tools (C++) and CMake, tell me what is missing, then build with cargo build --release.
+3. Do not ask me to paste a key into the chat. Let me double-click sayhand.exe and enter it myself under Account.
+4. If the microphone is wrong, run .\sayhand mic, then set [audio] microphone.
+5. To see what it would do first, use .\sayhand run, which is a dry run. Add --execute only when I clearly ask for it.
 ```
 
 </details>
 
-## 作者
+## Author
 
-SayHand 由 [Lenfaa（冷饭）](https://github.com/Lenfaa) 设计和开发。
+SayHand was designed and developed by [Lenfaa](https://github.com/Lenfaa).
 
-## 许可证
+## License
 
-[MIT](LICENSE)。本项目与 OpenAI、DeepSeek 无关联，也未获其认可。产品名称归各自所有者。
+[MIT](LICENSE). Not affiliated with or endorsed by OpenAI or DeepSeek. Product names belong to their owners.

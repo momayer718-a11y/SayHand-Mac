@@ -1,8 +1,10 @@
 # SayHand for Mac
 
+**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
+
 Use voice to operate your Mac or ask SayHand to point out a control on screen. Hold **Right Option** to speak. Press **Esc twice** for an emergency stop.
 
-[中文](README.md) · [Mac build and setup guide in Chinese](README-macOS.md) · [Validation notes](docs/macOS-verification.md) · [MIT](LICENSE)
+[Mac build and setup guide in Chinese](README-macOS.md) · [Validation notes](docs/macOS-verification.md) · [MIT](LICENSE)
 
 This is an independent Apple Silicon port of [Lenfaa/SayHand](https://github.com/Lenfaa/SayHand). The default branch is `macos`. [Build 14](https://github.com/momayer718-a11y/SayHand-Mac/tree/macos-v0.2.0-build.14) uses upstream commit [`7a3c779`](https://github.com/Lenfaa/SayHand/commit/7a3c779adc402fa5731fdbd4f8d1de0f37a43a3b). The `main` branch preserves upstream history.
 
